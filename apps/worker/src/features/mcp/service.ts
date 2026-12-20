@@ -18,7 +18,10 @@ import {
 } from "../activity/search-service";
 import { getBankAccounts } from "../bank/service";
 import { getExchangeRates } from "../exchange-rates/service";
-import { getInvestmentPage } from "../investments/service";
+import {
+  getInvestmentPage,
+  getInvestmentTransactionPage,
+} from "../investments/service";
 import { getManualAssets } from "../manual-assets/service";
 import { loadPaymentReminders } from "../notifications/service";
 import { calculateCurrentFinancialSnapshot } from "../sync/reports/repository";
@@ -94,6 +97,44 @@ export async function listInvestmentHoldings(db: D1Database) {
       asOf: position.asOfDate,
     })),
     truncated: page.hasMore,
+  };
+}
+
+export interface McpInvestmentTransactionsInput {
+  symbol?: string;
+  limit?: number;
+}
+
+const TRANSACTIONS_SCAN_LIMIT = 1000;
+
+/** 投資買賣明細（唯讀）：集保成交價與股數，金額不含手續費與證交稅。 */
+export async function listInvestmentTransactions(
+  db: D1Database,
+  input: McpInvestmentTransactionsInput = {},
+) {
+  const limit = Math.min(Math.max(input.limit ?? 100, 1), 500);
+  const page = await getInvestmentTransactionPage(db, TRANSACTIONS_SCAN_LIMIT);
+  const symbol = input.symbol?.trim().toUpperCase();
+  const matched = page.transactions.filter(
+    (txn) => !symbol || txn.symbol?.toUpperCase() === symbol,
+  );
+  return {
+    transactions: matched.slice(0, limit).map((txn) => ({
+      tradeDate: txn.tradeDate ?? null,
+      postedDate: txn.postedDate ?? null,
+      symbol: txn.symbol ?? null,
+      name: txn.name ?? null,
+      assetType: txn.assetType ?? null,
+      transactionName: txn.transactionName ?? null,
+      quantity: txn.quantity ?? null,
+      price: txn.price ?? null,
+      amount: txn.amount ?? null,
+      realizedPnl: txn.realizedPnl ?? null,
+      currency: txn.currency,
+      brokerName: txn.brokerName ?? null,
+      accountLast4: txn.brokerAccount?.slice(-4) ?? null,
+    })),
+    truncated: page.hasMore || matched.length > limit,
   };
 }
 
