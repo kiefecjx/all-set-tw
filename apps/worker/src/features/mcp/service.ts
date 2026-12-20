@@ -17,6 +17,7 @@ import {
   searchActivity,
 } from "../activity/search-service";
 import { getBankAccounts } from "../bank/service";
+import { listBankTransactions as listBankTransactionRows } from "../bank/repository";
 import { getExchangeRates } from "../exchange-rates/service";
 import {
   getInvestmentPage,
@@ -135,6 +136,44 @@ export async function listInvestmentTransactions(
       accountLast4: txn.brokerAccount?.slice(-4) ?? null,
     })),
     truncated: page.hasMore || matched.length > limit,
+  };
+}
+
+export interface McpBankTransactionsInput {
+  connectorId?: string;
+  limit?: number;
+}
+
+/** 銀行與信用卡交易明細（唯讀）：證券交割款為 T+2 扣款，金額含手續費。 */
+export async function listBankTransactions(
+  db: D1Database,
+  input: McpBankTransactionsInput = {},
+) {
+  const limit = Math.min(Math.max(input.limit ?? 100, 1), 500);
+  const rows = await listBankTransactionRows(db, 1000);
+  const matched = rows.filter(
+    (row) => !input.connectorId || row.connectorId === input.connectorId,
+  );
+  const mask = (text: string | null) =>
+    text?.replace(/\d{5,}/g, (digits) => `****${digits.slice(-4)}`) ?? null;
+  return {
+    transactions: matched.slice(0, limit).map((row) => ({
+      connectorId: row.connectorId,
+      institution: row.institutionName ?? null,
+      accountName: row.accountName ?? null,
+      accountType: row.accountType ?? null,
+      accountLast4: row.accountLast4 ?? null,
+      postedDate: row.postedDate ?? null,
+      authorizedAt: row.authorizedAt ?? null,
+      amount: row.amount,
+      currency: row.currency,
+      description: mask(row.description),
+      counterparty: mask(row.counterparty),
+      cardName: row.cardName ?? null,
+      cardLast4: row.cardLast4 ?? null,
+      status: row.status,
+    })),
+    truncated: matched.length > limit,
   };
 }
 

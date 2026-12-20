@@ -12,6 +12,7 @@ import {
   getFinancialOverview,
   getSyncStatus,
   listInvestmentHoldings,
+  listBankTransactions,
   listInvestmentTransactions,
 } from "./service";
 
@@ -45,7 +46,7 @@ async function jsonResult(tool: string, load: () => Promise<unknown>) {
   }
 }
 
-// 本 fork 的 MCP 只開放唯讀 allowlist：whoami、淨資產總覽、投資持倉、買賣明細、同步狀態。
+// 本 fork 的 MCP 只開放唯讀 allowlist：whoami、淨資產總覽、投資持倉、買賣明細、銀行明細、同步狀態。
 // 上游的 sync_sources、record_manual_transactions、list_api_endpoints、
 // query_api、call_api 已移除，AI 助理無法觸發同步、寫入資料或呼叫網頁版 API；
 // 同步與設定一律由使用者在網頁版操作。
@@ -106,6 +107,23 @@ function createServer(db: D1Database, accessEmail: string | undefined) {
     (input) =>
       jsonResult("list_investment_transactions", () =>
         listInvestmentTransactions(db, input),
+      ),
+  );
+
+  server.registerTool(
+    "list_bank_transactions",
+    {
+      description:
+        "列出銀行與信用卡交易明細（最新在前）：日期、金額（負數為支出）、說明與帳戶末四碼。可選 connectorId 只看單一來源（例如 ctbc），limit 預設 100、上限 500。證券交割款在成交日 T+2 從交割帳戶扣款。",
+      inputSchema: {
+        connectorId: z.string().optional(),
+        limit: z.number().int().min(1).max(500).optional(),
+      },
+      annotations: READ_ONLY,
+    },
+    (input) =>
+      jsonResult("list_bank_transactions", () =>
+        listBankTransactions(db, input),
       ),
   );
 
