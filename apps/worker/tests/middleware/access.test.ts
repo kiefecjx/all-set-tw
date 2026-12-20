@@ -357,25 +357,19 @@ describe("MCP 端點的授權邊界", () => {
     expect(await response.text()).toContain("owner@example.com");
   });
 
-  it("call_api 轉送 Access JWT，經 /api 再次驗證後執行寫入", async () => {
+  it.each([
+    "call_api",
+    "query_api",
+    "sync_sources",
+    "record_manual_transactions",
+    "list_api_endpoints",
+  ])("唯讀版 MCP 未註冊 %s，無法寫入", async (name) => {
     const { response, mutation } = await callTool(
       { "Cf-Access-Jwt-Assertion": await token("valid") },
-      "call_api",
+      name,
       { method: "POST", path: "/resource", body: {} },
     );
-    expect(response.status).toBe(200);
-    expect(await response.text()).toContain('\\"status\\":200');
-    expect(mutation).toHaveBeenCalledTimes(1);
-  });
-
-  it("query_api 只送出 GET，無法觸發寫入", async () => {
-    const { response, mutation } = await callTool(
-      { "Cf-Access-Jwt-Assertion": await token("valid") },
-      "query_api",
-      { method: "POST", path: "/resource", body: {} },
-    );
-    expect(response.status).toBe(200);
-    expect(await response.text()).toContain('\\"status\\":404');
+    expect(await response.text()).not.toContain('\\"status\\":200');
     expect(mutation).not.toHaveBeenCalled();
   });
 });
