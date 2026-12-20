@@ -649,68 +649,67 @@ function promotionStatement(
   const values = config.columns
     .map((column) => `json_extract(payload, '$.${column}')`)
     .join(", ");
-  const updates = config.updateColumns
-    .map((column) => {
-      if (entityType === "invoice" && column === "invoice_date")
-        return `invoice_date = CASE
+  const assignments = config.updateColumns.map((column) => {
+    if (entityType === "invoice" && column === "invoice_date")
+      return `invoice_date = CASE
           WHEN length(invoices.invoice_date) > 10 AND length(excluded.invoice_date) = 10
             AND date(invoices.invoice_date, '+8 hours') = excluded.invoice_date
           THEN invoices.invoice_date ELSE excluded.invoice_date END`;
-      if (entityType === "credit_card_bill") {
-        // Partial bill responses must not erase previously confirmed fields.
-        if (
-          [
-            "statement_amount",
-            "minimum_payment",
-            "paid_amount",
-            "payment_due_date",
-            "statement_closing_date",
-          ].includes(column)
-        )
-          return `${column} = COALESCE(excluded.${column}, credit_card_bills.${column})`;
-        if (column === "is_paid")
-          return `is_paid = CASE
+    if (entityType === "credit_card_bill") {
+      // Partial bill responses must not erase previously confirmed fields.
+      if (
+        [
+          "statement_amount",
+          "minimum_payment",
+          "paid_amount",
+          "payment_due_date",
+          "statement_closing_date",
+        ].includes(column)
+      )
+        return `${column} = COALESCE(excluded.${column}, credit_card_bills.${column})`;
+      if (column === "is_paid")
+        return `is_paid = CASE
             WHEN credit_card_bills.is_paid = 1 OR excluded.is_paid = 1 THEN 1
             ELSE COALESCE(excluded.is_paid, credit_card_bills.is_paid)
           END`;
-      }
-      if (entityType === "bank_account" && column === "currency")
-        return "currency = COALESCE(NULLIF(excluded.currency, ''), bank_accounts.currency)";
-      if (entityType === "bank_account" && column.startsWith("autopay_"))
-        // 來源本次沒取得扣款帳戶時整組保留；有明確結果（含未設定）時整組覆寫，
-        // 避免新舊銀行代碼與末四碼混在一起。
-        return `${column} = CASE WHEN excluded.autopay_status IS NULL
+    }
+    if (entityType === "bank_account" && column === "currency")
+      return "currency = COALESCE(NULLIF(excluded.currency, ''), bank_accounts.currency)";
+    if (entityType === "bank_account" && column.startsWith("autopay_"))
+      // 來源本次沒取得扣款帳戶時整組保留；有明確結果（含未設定）時整組覆寫，
+      // 避免新舊銀行代碼與末四碼混在一起。
+      return `${column} = CASE WHEN excluded.autopay_status IS NULL
           THEN bank_accounts.${column} ELSE excluded.${column} END`;
-      if (
-        entityType === "bank_account" &&
-        [
-          "account_name",
-          "loan_category",
-          "loan_interest_rate",
-          "opened_date",
-          "maturity_date",
-        ].includes(column)
-      )
-        return `${column} = COALESCE(excluded.${column}, bank_accounts.${column})`;
-      if (
-        entityType === "bank_balance_snapshot" &&
-        [
-          "payment_due_date",
-          "loan_payment_amount",
-          "loan_payment_status",
-          "loan_installments_paid",
-          "loan_installments_total",
-        ].includes(column)
-      )
-        return `${column} = COALESCE(excluded.${column}, bank_balance_snapshots.${column})`;
-      if (entityType !== "bank_transaction")
-        return `${column} = excluded.${column}`;
-      if (column === "transfer_peer_id")
-        return "transfer_peer_id = COALESCE(excluded.transfer_peer_id, bank_transactions.transfer_peer_id)";
-      if (column === "status")
-        return "status = CASE WHEN bank_transactions.status = 'posted' OR excluded.status = 'posted' THEN 'posted' ELSE 'pending' END";
-      if (column === "authorized_at")
-        return `authorized_at = CASE
+    if (
+      entityType === "bank_account" &&
+      [
+        "account_name",
+        "loan_category",
+        "loan_interest_rate",
+        "opened_date",
+        "maturity_date",
+      ].includes(column)
+    )
+      return `${column} = COALESCE(excluded.${column}, bank_accounts.${column})`;
+    if (
+      entityType === "bank_balance_snapshot" &&
+      [
+        "payment_due_date",
+        "loan_payment_amount",
+        "loan_payment_status",
+        "loan_installments_paid",
+        "loan_installments_total",
+      ].includes(column)
+    )
+      return `${column} = COALESCE(excluded.${column}, bank_balance_snapshots.${column})`;
+    if (entityType !== "bank_transaction")
+      return `${column} = excluded.${column}`;
+    if (column === "transfer_peer_id")
+      return "transfer_peer_id = COALESCE(excluded.transfer_peer_id, bank_transactions.transfer_peer_id)";
+    if (column === "status")
+      return "status = CASE WHEN bank_transactions.status = 'posted' OR excluded.status = 'posted' THEN 'posted' ELSE 'pending' END";
+    if (column === "authorized_at")
+      return `authorized_at = CASE
           WHEN length(bank_transactions.authorized_at) > 10
             AND (excluded.authorized_at IS NULL OR (
               length(excluded.authorized_at) = 10
@@ -726,9 +725,26 @@ function promotionStatement(
             THEN bank_transactions.authorized_at
           ELSE excluded.authorized_at
         END`;
-      return `${column} = CASE WHEN bank_transactions.status = 'posted' AND excluded.status = 'pending' THEN bank_transactions.${column} ELSE excluded.${column} END`;
+    return `${column} = CASE WHEN bank_transactions.status = 'posted' AND excluded.status = 'pending' THEN bank_transactions.${column} ELSE excluded.${column} END`;
+  });
+  const updates = assignments.join(", ");
+  // 沒變不寫：所有實質欄位的新值都與現值相同時跳過 UPDATE，避免每輪同步
+  // 無條件重寫整列（含索引）耗用 D1 每日寫入額度。時間戳與 raw_payload
+  // 每輪都可能不同，不作為觸發條件；其他欄位有變時仍會一併更新。
+  const volatileColumns = new Set([
+    "updated_at",
+    "snapshotted_at",
+    "as_of_at",
+    "raw_payload",
+  ]);
+  const changed = config.updateColumns
+    .map((column, index) => ({ column, assignment: assignments[index]! }))
+    .filter(({ column }) => !volatileColumns.has(column))
+    .map(({ column, assignment }) => {
+      const expression = assignment.slice(assignment.indexOf(" = ") + 3);
+      return `(${expression}) IS NOT ${config.table}.${column}`;
     })
-    .join(", ");
+    .join(" OR ");
 
   return db
     .prepare(
@@ -736,7 +752,8 @@ function promotionStatement(
      SELECT ${values}
      FROM sync_write_staging
      WHERE run_id = ? AND entity_type = ?
-     ON CONFLICT(${config.conflictColumns.join(", ")}) DO UPDATE SET ${updates}`,
+     ON CONFLICT(${config.conflictColumns.join(", ")}) DO UPDATE SET ${updates}
+     WHERE ${changed}`,
     )
     .bind(runId, entityType);
 }

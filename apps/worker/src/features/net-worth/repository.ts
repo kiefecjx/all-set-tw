@@ -214,6 +214,8 @@ export async function upsertBankDepositHistory(
               netWorth,
               snapshottedAt: now,
             },
+            // 沒變不寫，省 D1 每日寫入額度。
+            setWhere: sql`${netWorthHistory.netWorth} IS NOT ${netWorth}`,
           }),
       );
     if (first) await database.batch([first, ...rest]);
