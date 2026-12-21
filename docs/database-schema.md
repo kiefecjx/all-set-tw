@@ -11,7 +11,7 @@
 - Tables：43
 - Explicit indexes：58
 - Other objects：33
-- Migrations：90
+- Migrations：91
 
 ## Tables
 
@@ -41,7 +41,7 @@
 | [`invoice_matching_rules`](#invoice_matching_rules) | 使用者在手動配對時建立的部分金額發票配對規則。 | 3 | 0 | 0 |
 | [`invoice_transaction_preferences`](#invoice_transaction_preferences) | 使用者對電子發票與銀行交易是否關聯的決策。 | 5 | 2 | 3 |
 | [`invoices`](#invoices) | 電子發票的抬頭與總額主檔。 | 11 | 0 | 3 |
-| [`loan_terms`](#loan_terms) | 無法自動同步餘額的貸款條款，依攤還公式每月遞減餘額快照。 | 10 | 1 | 0 |
+| [`loan_terms`](#loan_terms) | 貸款條款與餘額來源：玉山放款依同步償還本金實扣遞減基準餘額，無法同步者手動確認。 | 14 | 1 | 0 |
 | [`manual_assets`](#manual_assets) | 使用者手動登錄、無法由銀行或投資連接器同步的資產。 | 6 | 0 | 0 |
 | [`manual_recurring_expenses`](#manual_recurring_expenses) | 手動建立的定期支出預估，不產生交易。 | 9 | 2 | 1 |
 | [`manual_sync_runs`](#manual_sync_runs) | 使用者按下同步後交由 Queue consumer 執行的背景手動同步，讓前端離開或重新整理不影響同步。 | 11 | 0 | 2 |
@@ -1325,7 +1325,7 @@ CREATE TABLE "invoices" (
 
 ### `loan_terms`
 
-> 用途：無法自動同步餘額的貸款條款，依攤還公式每月遞減餘額快照。
+> 用途：貸款條款與餘額來源：玉山放款依同步償還本金實扣遞減基準餘額，無法同步者手動確認。
 
 #### Columns
 
@@ -1338,9 +1338,13 @@ CREATE TABLE "invoices" (
 | 5 | `original_principal` | 原始本金，供已還比例計算。 | INTEGER | YES | — | — | — |
 | 6 | `start_date` | 貸款起始日。 | TEXT | YES | — | — | — |
 | 7 | `end_date` | 合約到期日。 | TEXT | YES | — | — | — |
-| 8 | `last_applied_period` | 已套用遞減的最後期別（YYYY-MM）。 | TEXT | YES | — | — | — |
+| 8 | `last_applied_period` | 基準期別（YYYY-MM），供剩餘期數推算。 | TEXT | YES | — | — | — |
 | 9 | `created_at` | 建立時間。 | TEXT | NO | — | — | — |
 | 10 | `updated_at` | 更新時間。 | TEXT | NO | — | — | — |
+| 11 | `balance_source` | 餘額來源：esun_sync 玉山同步實扣／manual 手動確認。 | TEXT | NO | 'manual' | — | — |
+| 12 | `baseline_balance` | 基準未還本金（正數），玉山同步遞減起點。 | INTEGER | YES | — | — | — |
+| 13 | `baseline_period` | 基準期別（YYYY-MM），之後的償還本金才遞減。 | TEXT | YES | — | — | — |
+| 14 | `last_confirmed_at` | 手動貸款最後確認時間。 | TEXT | YES | — | — | — |
 
 #### Foreign keys
 
@@ -1366,7 +1370,7 @@ CREATE TABLE loan_terms (
   last_applied_period TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
-)
+, balance_source TEXT NOT NULL DEFAULT 'manual', baseline_balance INTEGER, baseline_period TEXT, last_confirmed_at TEXT)
 ```
 
 ### `manual_assets`
@@ -2338,6 +2342,7 @@ Migration 是 schema 演進的 source of truth；若要了解某欄位的變更�
 - [`0090_bank_transaction_results.sql`](../apps/worker/migrations/0090_bank_transaction_results.sql)
 - [`0091_refresh_debounce_and_pending_index.sql`](../apps/worker/migrations/0091_refresh_debounce_and_pending_index.sql)
 - [`0092_loan_terms.sql`](../apps/worker/migrations/0092_loan_terms.sql)
+- [`0093_loan_balance_source.sql`](../apps/worker/migrations/0093_loan_balance_source.sql)
 
 ## 程式碼導覽
 

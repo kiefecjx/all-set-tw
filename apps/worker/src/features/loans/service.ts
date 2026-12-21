@@ -1,4 +1,4 @@
-// 貸款條款與攤還計算：無法自動同步的貸款，依條款每月遞減餘額快照。
+// 貸款條款與餘額來源：玉山放款依同步的償還本金實扣遞減；無法同步者手動確認。
 export type LoanTerms = {
   accountId: string;
   institutionName: string | null;
@@ -10,6 +10,10 @@ export type LoanTerms = {
   startDate: string | null;
   endDate: string | null;
   lastAppliedPeriod: string | null;
+  balanceSource: "esun_sync" | "manual";
+  baselineBalance: number | null;
+  baselinePeriod: string | null;
+  lastConfirmedAt: string | null;
   balance: number; // 正數，未還本金
 };
 
@@ -84,6 +88,10 @@ async function loadLoanTerms(db: D1Database): Promise<LoanTerms[]> {
               t.original_principal AS originalPrincipal,
               t.start_date AS startDate, t.end_date AS endDate,
               t.last_applied_period AS lastAppliedPeriod,
+              t.balance_source AS balanceSource,
+              t.baseline_balance AS baselineBalance,
+              t.baseline_period AS baselinePeriod,
+              t.last_confirmed_at AS lastConfirmedAt,
               COALESCE(ABS(s.balance), 0) AS balance
        FROM loan_terms t
        JOIN bank_accounts a ON a.id = t.account_id
@@ -120,57 +128,63 @@ export async function listLoans(db: D1Database): Promise<LoanDetail[]> {
 }
 
 /**
- * 套用到期扣款：已過扣款日且尚未套用的期數，逐期遞減餘額並寫回快照。
- * 沒到期或餘額沒變就不寫，避免燒 D1 寫入額度。
+ * 玉山放款餘額同步：以基準餘額（baseline）扣掉基準期別之後、玉山同步進來的
+ * 「償還本金」實扣交易。玉山來源沒有放款餘額欄位，但存款帳戶明細有本金/利息
+ * 拆分，以實扣本金遞減，不用攤還公式推估。手動貸款（將來銀行）不自動改，
+ * 由使用者每月確認後更新快照。餘額沒變就不寫，避免燒 D1 寫入額度。
  */
-export async function applyDueLoanPayments(db: D1Database, now = new Date()) {
-  // 台北日期（UTC+8）
-  const taipei = new Date(now.getTime() + 8 * 60 * 60 * 1000);
-  const today = taipei.toISOString().slice(0, 10);
-  const loans = await loadLoanTerms(db);
+export async function syncLoanBalancesFromEsun(
+  db: D1Database,
+  now = new Date(),
+) {
+  const loans = (await loadLoanTerms(db)).filter(
+    (loan) =>
+      loan.balanceSource === "esun_sync" &&
+      loan.baselineBalance != null &&
+      loan.baselinePeriod,
+  );
+  if (loans.length === 0) return 0;
+  const { results: principalTxs } = await db
+    .prepare(
+      `SELECT substr(posted_date, 1, 7) AS period, ABS(amount) AS principal
+       FROM bank_transactions
+       WHERE connector_id = 'esun' AND description LIKE '%償還本金%'
+         AND amount < 0 AND posted_date IS NOT NULL
+       ORDER BY posted_date`,
+    )
+    .all<{ period: string; principal: number }>();
   const statements: D1PreparedStatement[] = [];
   for (const loan of loans) {
-    let balance = loan.balance;
-    let period = nextPeriod(loan);
-    let applied: string | null = null;
-    while (period && balance > 0) {
-      const due = periodDate(period.year, period.month, loan.paymentDay);
-      if (due > today) break;
-      balance = amortizeOnePeriod(
-        balance,
-        loan.annualRate,
-        loan.monthlyPayment,
-      ).balance;
-      applied = periodKey(period.year, period.month);
-      period = addMonths(period.year, period.month, 1);
-    }
-    if (!applied || balance === loan.balance) continue;
+    // 本金介於月付 50%–100% 才歸屬此筆，避免大小額放款互相誤認。
+    const repaid = principalTxs
+      .filter(
+        (tx) =>
+          tx.period > loan.baselinePeriod! &&
+          tx.principal <= loan.monthlyPayment &&
+          tx.principal > loan.monthlyPayment / 2,
+      )
+      .reduce((sum, tx) => sum + tx.principal, 0);
+    const balance = Math.max(0, loan.baselineBalance! - repaid);
+    if (balance === loan.balance) continue;
     const timestamp = now.toISOString();
     statements.push(
       db
         .prepare(
           `UPDATE bank_balance_snapshots
-           SET balance = ?1, loan_payment_amount = ?2,
-               as_of_at = ?3, updated_at = ?3
-           WHERE account_id = ?4 AND balance <> ?1`,
+           SET balance = ?1, as_of_at = ?2, updated_at = ?2
+           WHERE account_id = ?3 AND balance <> ?1`,
         )
-        .bind(-balance, loan.monthlyPayment, timestamp, loan.accountId),
-      db
-        .prepare(
-          `UPDATE loan_terms SET last_applied_period = ?1, updated_at = ?2
-           WHERE account_id = ?3 AND last_applied_period IS NOT ?1`,
-        )
-        .bind(applied, timestamp, loan.accountId),
+        .bind(-balance, timestamp, loan.accountId),
     );
   }
   if (statements.length > 0) await db.batch(statements);
-  return statements.length / 2;
+  return statements.length;
 }
 
-export async function safelyApplyDueLoanPayments(db: D1Database) {
+export async function safelySyncLoanBalances(db: D1Database) {
   try {
-    await applyDueLoanPayments(db);
+    await syncLoanBalancesFromEsun(db);
   } catch {
-    console.error("[loans] 無法套用貸款扣款遞減");
+    console.error("[loans] 無法同步玉山貸款餘額");
   }
 }

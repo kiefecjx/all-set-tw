@@ -697,7 +697,7 @@
       }
     },
     "loan_terms": {
-      "description": "無法自動同步餘額的貸款條款，依攤還公式每月遞減餘額快照。",
+      "description": "貸款條款與餘額來源：玉山放款依同步償還本金實扣遞減基準餘額，無法同步者手動確認。",
       "columns": {
         "account_id": "貸款帳戶。",
         "annual_rate": "年利率（小數，如 0.025）。",
@@ -706,7 +706,11 @@
         "original_principal": "原始本金，供已還比例計算。",
         "start_date": "貸款起始日。",
         "end_date": "合約到期日。",
-        "last_applied_period": "已套用遞減的最後期別（YYYY-MM）。",
+        "last_applied_period": "基準期別（YYYY-MM），供剩餘期數推算。",
+        "balance_source": "餘額來源：esun_sync 玉山同步實扣／manual 手動確認。",
+        "baseline_balance": "基準未還本金（正數），玉山同步遞減起點。",
+        "baseline_period": "基準期別（YYYY-MM），之後的償還本金才遞減。",
+        "last_confirmed_at": "手動貸款最後確認時間。",
         "created_at": "建立時間。",
         "updated_at": "更新時間。"
       }

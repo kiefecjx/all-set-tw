@@ -15,7 +15,7 @@
     <div>
       <h2 class="font-semibold">貸款明細</h2>
       <p class="mt-1 text-caption text-subtle">
-        無法自動同步的貸款，依條款每月自動遞減餘額
+        玉山依同步實扣本金更新；將來銀行手動確認
       </p>
     </div>
     <strong class="text-sm tabular-nums text-coral">
@@ -31,7 +31,9 @@
               {loan.institutionName ?? "貸款"}
             </strong>
             <small class="mt-1 block truncate text-caption text-subtle">
-              {loan.accountName ?? ""}
+              {loan.accountName ?? ""}・{loan.balanceSource === "esun_sync"
+                ? "玉山同步實扣"
+                : `手動確認${loan.lastConfirmedAt ? `（${loan.lastConfirmedAt.slice(0, 10)}）` : ""}`}
             </small>
           </div>
           <strong class="text-sm tabular-nums text-coral">

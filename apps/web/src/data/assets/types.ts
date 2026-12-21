@@ -42,4 +42,6 @@ export interface LoanDetailRow {
   payoffDate: string | null;
   paidRatio: number | null;
   nextPaymentDate: string | null;
+  balanceSource: "esun_sync" | "manual";
+  lastConfirmedAt: string | null;
 }
