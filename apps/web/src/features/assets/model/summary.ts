@@ -1,4 +1,4 @@
-import { connectorBankCode } from "@taiwan-fin-hub/shared";
+import { connectorBankCode, connectorList } from "@taiwan-fin-hub/shared";
 import {
   cardAccountCount,
   depositAccountCount,
@@ -27,8 +27,19 @@ export interface InstitutionAssetGroup {
 }
 
 function institutionKey(account: BankAccountRow) {
-  const bankCode = account.bankCode ?? connectorBankCode(account.connectorId);
-  return bankCode ? `bank:${bankCode}` : `connector:${account.connectorId}`;
+  // 手動／匯入的貸款帳戶（例如 connector_id='moneybook'）沒有 bankCode，
+  // 用機構名稱對照 catalog 標題歸到同一家銀行，找不到就以機構名稱自成一組，
+  // 避免貸款被分到來源分組、機構列顯示 0 貸款。
+  const bankCode =
+    account.bankCode ??
+    connectorBankCode(account.connectorId) ??
+    connectorList.find(
+      (connector) => connector.title === account.institutionName,
+    )?.bankCode;
+  if (bankCode) return `bank:${bankCode}`;
+  return account.institutionName
+    ? `institution:${account.institutionName}`
+    : `connector:${account.connectorId}`;
 }
 
 export function calculateAssetSummary(

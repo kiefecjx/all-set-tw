@@ -375,4 +375,64 @@ describe("calculateAssetSummary", () => {
       expect(formatCurrency(amount, "HKD")).toBe(`HKD ${amount}`);
     },
   );
+
+  it("匯入的貸款帳戶依機構名稱歸組，不顯示 0 貸款", () => {
+    const summary = calculateAssetSummary({
+      bank: {
+        accounts: [
+          {
+            id: "esun-deposit",
+            sourceId: "esun-deposit",
+            connectorId: "esun",
+            institutionName: "玉山銀行",
+            accountType: "savings",
+            balance: 63812,
+            currency: "TWD",
+          },
+          {
+            id: "esun-loan-big",
+            sourceId: "esun-loan-big",
+            connectorId: "moneybook",
+            institutionName: "玉山銀行",
+            accountType: "loan",
+            balance: -1822942,
+            currency: "TWD",
+          },
+          {
+            id: "esun-loan-small",
+            sourceId: "esun-loan-small",
+            connectorId: "moneybook",
+            institutionName: "玉山銀行",
+            accountType: "loan",
+            balance: -3540,
+            currency: "TWD",
+          },
+          {
+            id: "nextbank-loan",
+            sourceId: "nextbank-loan",
+            connectorId: "moneybook",
+            institutionName: "將來銀行",
+            accountType: "loan",
+            balance: -294181,
+            currency: "TWD",
+          },
+        ],
+        transactions: [],
+      },
+      investments: [],
+      manualAssets: [],
+      rates: [],
+    });
+    const esun = summary.institutionGroups.find(
+      (group) => group.institution === "玉山銀行",
+    );
+    expect(esun?.loans).toHaveLength(2);
+    expect(esun?.loanDebtTotalTwd).toBe(1826482);
+    const nextbank = summary.institutionGroups.find(
+      (group) => group.institution === "將來銀行",
+    );
+    expect(nextbank?.loans).toHaveLength(1);
+    expect(nextbank?.loanDebtTotalTwd).toBe(294181);
+    expect(summary.loanDebt).toBe(2120663);
+  });
 });

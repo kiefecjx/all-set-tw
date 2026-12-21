@@ -88,15 +88,16 @@
     [bank, investments, manual, rates].some(isFailedWithoutData),
   );
   const ledgerItems = $derived<LedgerItem[]>([
+    // 貸款明細放清冊第一項，不要藏在機構清單下面。
+    ...((loans.data?.length ?? 0) > 0
+      ? ([{ key: "loans", kind: "loans", label: "貸款明細" }] as const)
+      : []),
     ...summary.institutionGroups.map((group): LedgerItem => ({
       key: group.key,
       kind: "institution",
       label: group.institution,
       group,
     })),
-    ...((loans.data?.length ?? 0) > 0
-      ? ([{ key: "loans", kind: "loans", label: "貸款明細" }] as const)
-      : []),
     ...(showInvestments
       ? ([{ key: "investments", kind: "investments", label: "投資" }] as const)
       : []),
@@ -120,7 +121,8 @@
   const activeKey = $derived(
     selectedKey && ledgerItems.some((item) => item.key === selectedKey)
       ? selectedKey
-      : ledgerItems[0]?.key,
+      : (ledgerItems.find((item) => item.kind === "institution")?.key ??
+          ledgerItems[0]?.key),
   );
   const activeItem = $derived(
     ledgerItems.find((item) => item.key === activeKey),
@@ -264,6 +266,30 @@
             </span>
           </header>
           <div class="min-h-0 flex-1 overflow-y-auto">
+            {#if (loans.data?.length ?? 0) > 0}
+              <button
+                class={`grid min-h-[68px] w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b border-ink/8 px-3 py-2 text-left transition hover:bg-ink/3 ${activeKey === "loans" ? "bg-ink/4 shadow-[inset_3px_0_0_var(--color-steel)]" : ""}`}
+                type="button"
+                aria-pressed={activeKey === "loans"}
+                onclick={() => (selectedKey = "loans")}
+              >
+                <span class="min-w-0">
+                  <strong class="block text-sm">貸款明細</strong>
+                  <small class="mt-1 block text-caption text-subtle">
+                    {loans.data?.length} 筆貸款 · 每月自動遞減
+                  </small>
+                </span>
+                <strong class="text-sm tabular-nums text-coral">
+                  {formatCurrency(
+                    (loans.data ?? []).reduce(
+                      (sum, loan) => sum + loan.balance,
+                      0,
+                    ),
+                  )}
+                </strong>
+              </button>
+            {/if}
+
             {#if summary.institutionGroups.length > 0}
               <p class="px-3 py-2 text-caption font-medium text-subtle">
                 金融機構
@@ -318,30 +344,6 @@
                   </span>
                 </button>
               {/each}
-            {/if}
-
-            {#if (loans.data?.length ?? 0) > 0}
-              <button
-                class={`grid min-h-[68px] w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b border-ink/8 px-3 py-2 text-left transition hover:bg-ink/3 ${activeKey === "loans" ? "bg-ink/4 shadow-[inset_3px_0_0_var(--color-steel)]" : ""}`}
-                type="button"
-                aria-pressed={activeKey === "loans"}
-                onclick={() => (selectedKey = "loans")}
-              >
-                <span class="min-w-0">
-                  <strong class="block text-sm">貸款明細</strong>
-                  <small class="mt-1 block text-caption text-subtle">
-                    {loans.data?.length} 筆貸款 · 每月自動遞減
-                  </small>
-                </span>
-                <strong class="text-sm tabular-nums text-coral">
-                  {formatCurrency(
-                    (loans.data ?? []).reduce(
-                      (sum, loan) => sum + loan.balance,
-                      0,
-                    ),
-                  )}
-                </strong>
-              </button>
             {/if}
 
             {#if showInvestments}
@@ -442,6 +444,12 @@
         class="grid border-t border-ink/10 pt-5 xl:hidden"
         aria-label="資產清冊"
       >
+        {#if (loans.data?.length ?? 0) > 0}
+          <div class="border-t border-ink/10 pt-5">
+            <LoanDetails loans={loans.data ?? []} compact />
+          </div>
+        {/if}
+
         {#if summary.institutionGroups.length > 0}
           <div class="flex items-start justify-between gap-3 pb-1">
             <div class="min-w-0">
@@ -534,12 +542,6 @@
               {/if}
             </div>
           {/each}
-        {/if}
-
-        {#if (loans.data?.length ?? 0) > 0}
-          <div class="border-t border-ink/10 pt-5">
-            <LoanDetails loans={loans.data ?? []} compact />
-          </div>
         {/if}
 
         {#if showInvestments}
