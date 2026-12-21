@@ -113,7 +113,9 @@ export function calculateNetWorth({
     manualTotal,
     cardDebt,
     loanDebt,
-    hasUnknownCardBalance: cards.some((card) => card.balance == null),
+    hasUnknownCardBalance: cards.some(
+      (card) => card.balance == null && card.connectorId !== "moneybook",
+    ),
     hasUnknownLoanBalance: loans.some((loan) => loan.balance == null),
     grossAssets,
     netWorth: grossAssets - cardDebt - loanDebt,

@@ -435,4 +435,69 @@ describe("calculateAssetSummary", () => {
     expect(nextbank?.loanDebtTotalTwd).toBe(294181);
     expect(summary.loanDebt).toBe(2120663);
   });
+
+  it("麻布匯入無餘額帳戶不列入資產清單、不觸發資料不完整", () => {
+    const summary = calculateAssetSummary({
+      bank: {
+        accounts: [
+          {
+            id: "ctbc-deposit",
+            sourceId: "ctbc-deposit",
+            connectorId: "ctbc",
+            institutionName: "中國信託銀行",
+            accountType: "savings",
+            balance: 225646,
+            currency: "TWD",
+          },
+          {
+            id: "ctbc-card",
+            sourceId: "ctbc-card",
+            connectorId: "ctbc",
+            institutionName: "中國信託銀行",
+            accountType: "credit",
+            balance: -147576,
+            currency: "TWD",
+          },
+          {
+            id: "mb-ctbc-deposit",
+            sourceId: "mb-ctbc-deposit",
+            connectorId: "moneybook",
+            institutionName: "中國信託",
+            accountType: "savings",
+            balance: null,
+            currency: "TWD",
+          },
+          {
+            id: "mb-ctbc-card",
+            sourceId: "mb-ctbc-card",
+            connectorId: "moneybook",
+            institutionName: "中國信託",
+            accountType: "credit",
+            balance: null,
+            currency: "TWD",
+          },
+          {
+            id: "mb-post",
+            sourceId: "mb-post",
+            connectorId: "moneybook",
+            institutionName: "中華郵政",
+            accountType: "savings",
+            balance: null,
+            currency: "TWD",
+          },
+        ],
+        transactions: [],
+      },
+      investments: [],
+      manualAssets: [],
+      rates: [],
+    });
+    expect(summary.institutionGroups).toHaveLength(1);
+    const ctbc = summary.institutionGroups[0];
+    expect(ctbc?.accounts).toHaveLength(1);
+    expect(ctbc?.cards).toHaveLength(1);
+    expect(ctbc?.hasUnknownCardBalance).toBe(false);
+    expect(summary.hasUnknownCardBalance).toBe(false);
+    expect(summary.cardDebt).toBe(147576);
+  });
 });

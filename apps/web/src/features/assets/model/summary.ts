@@ -34,7 +34,11 @@ function institutionKey(account: BankAccountRow) {
     account.bankCode ??
     connectorBankCode(account.connectorId) ??
     connectorList.find(
-      (connector) => connector.title === account.institutionName,
+      (connector) =>
+        account.institutionName &&
+        (connector.title === account.institutionName ||
+          connector.title.startsWith(account.institutionName) ||
+          account.institutionName.startsWith(connector.title)),
     )?.bankCode;
   if (bankCode) return `bank:${bankCode}`;
   return account.institutionName
@@ -49,7 +53,17 @@ export function calculateAssetSummary(
   const rateValues = rateMap(rates);
   const toTwd = (value: number, currency: string) =>
     currency === "TWD" ? value : value * (rateValues[currency] ?? 0);
-  const groups = bank.accounts.reduce<Record<string, BankAccountRow[]>>(
+  // 麻布匯入帳戶只有歷史交易、沒有餘額快照，餘額以同步帳戶為準，
+  // 不列入資產清單，也不觸發「資料不完整」；活動頁查歷史不受影響。
+  const visibleAccounts = bank.accounts.filter(
+    (account) =>
+      !(
+        account.connectorId === "moneybook" &&
+        account.balance == null &&
+        account.accountType !== "loan"
+      ),
+  );
+  const groups = visibleAccounts.reduce<Record<string, BankAccountRow[]>>(
     (result, account) => {
       (result[institutionKey(account)] ??= []).push(account);
       return result;
