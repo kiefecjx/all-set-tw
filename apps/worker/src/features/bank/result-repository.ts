@@ -18,9 +18,13 @@ export type BankMatch = {
 export async function pendingRevision(db: D1Database) {
   return db
     .prepare(
-      "SELECT revision,dirty_from AS start FROM bank_result_state WHERE id=1 AND revision <> published",
+      "SELECT revision,dirty_from AS start,last_published_at AS lastPublishedAt FROM bank_result_state WHERE id=1 AND revision <> published",
     )
-    .first<{ revision: number; start: string }>();
+    .first<{
+      revision: number;
+      start: string;
+      lastPublishedAt: string | null;
+    }>();
 }
 
 // 跨日卡費與舊授權可能早於異動日，退款則只往後影響。
@@ -123,7 +127,7 @@ export async function publishBankResults(
       .bind(revision, links),
     db
       .prepare(
-        "UPDATE bank_result_state SET published=revision, dirty_from='9999-12-31' WHERE id=1 AND revision=? AND published<>revision",
+        "UPDATE bank_result_state SET published=revision, dirty_from='9999-12-31', last_published_at=datetime('now') WHERE id=1 AND revision=? AND published<>revision",
       )
       .bind(revision),
   );

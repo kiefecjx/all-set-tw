@@ -89,12 +89,22 @@ export default {
   fetch: app.fetch,
   async scheduled(_controller, env, ctx) {
     ctx.waitUntil(enqueueScheduledSync(env));
-    if (!isDemoMode(env)) ctx.waitUntil(safelyRefreshBankResults(env.DB));
-    // Demo deployments never start background work.
-    if (!isDemoMode(env)) ctx.waitUntil(safelyKickAiClassification(env));
+    // refresh 與 AI 分類跟同步同節奏：每 4 小時一次（一天 6 次），
+    // 不隨 */10 cron 無條件全量重算燒 D1 讀取額度。
+    const now = new Date();
+    if (
+      !isDemoMode(env) &&
+      now.getUTCMinutes() < 10 &&
+      now.getUTCHours() % 4 === 0
+    ) {
+      ctx.waitUntil(safelyRefreshBankResults(env.DB, { debounce: true }));
+      // Demo deployments never start background work.
+      ctx.waitUntil(safelyKickAiClassification(env));
+    }
   },
   async queue(batch: MessageBatch<SyncQueueMessage>, env) {
     await consumeScheduledSyncQueue(batch, env);
-    if (!isDemoMode(env)) await safelyRefreshBankResults(env.DB);
+    if (!isDemoMode(env))
+      await safelyRefreshBankResults(env.DB, { debounce: true });
   },
 } satisfies ExportedHandler<Env, SyncQueueMessage>;

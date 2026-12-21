@@ -218,9 +218,23 @@ function loadClassificationOverrides(
 }
 
 /** 只發布完整計算，讀取時的容錯結果不可寫回。 */
-export async function refreshBankResults(db: D1Database) {
+const REFRESH_DEBOUNCE_MS = 10 * 60 * 1000;
+
+export async function refreshBankResults(
+  db: D1Database,
+  options: { debounce?: boolean } = {},
+) {
   const state = await pendingRevision(db);
   if (!state) return;
+  // 排程/佇列觸發先 debounce：匯入或批次寫入期間不每 10 分鐘全量重算。
+  // 使用者操作不帶 debounce，立即重算。
+  if (
+    options.debounce &&
+    state.lastPublishedAt &&
+    Date.now() - Date.parse(`${state.lastPublishedAt}Z`) < REFRESH_DEBOUNCE_MS
+  ) {
+    return;
+  }
   const { revision } = state;
   const start = await resultStartDay(
     db,
@@ -255,9 +269,12 @@ export async function refreshBankResults(db: D1Database) {
   );
 }
 
-export async function safelyRefreshBankResults(db: D1Database) {
+export async function safelyRefreshBankResults(
+  db: D1Database,
+  options: { debounce?: boolean } = {},
+) {
   try {
-    await refreshBankResults(db);
+    await refreshBankResults(db, options);
   } catch {
     console.error("[bank] 無法更新交易計算結果，暫用即時計算");
   }
