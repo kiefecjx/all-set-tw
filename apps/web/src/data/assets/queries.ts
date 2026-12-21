@@ -4,6 +4,7 @@ import { queryKeys } from "@/shared/api/query-keys";
 import type {
   ExchangeRateRow,
   ManualAssetHistoryEntry,
+  LoanDetailRow,
   ManualAssetRow,
   NetWorthHistoryRow,
 } from "./types";
@@ -47,4 +48,10 @@ export const netWorthHistoryQuery = (getApi: ApiProvider) =>
     queryKey: queryKeys.netWorthHistory,
     queryFn: () =>
       getApi().get<NetWorthHistoryRow[]>("/api/history/net-worth/chart"),
+  });
+
+export const loansQuery = (getApi: ApiProvider) =>
+  queryOptions({
+    queryKey: queryKeys.loans,
+    queryFn: () => getApi().get<LoanDetailRow[]>("/api/loans"),
   });

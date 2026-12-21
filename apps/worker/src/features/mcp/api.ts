@@ -49,6 +49,7 @@ const ENDPOINT_NOTES: Record<string, string> = {
   "GET /exchange-rates/currencies": "已記錄的幣別。",
   "POST /exchange-rates/refresh": "立即更新匯率。",
   "GET /manual-assets": "手動記錄的其他資產。",
+  "GET /loans": "貸款條款與明細：利率、月付、餘額、剩餘期數、預計還清日。",
   "POST /manual-assets":
     "新增手動資產。body：name、category（請使用 real_estate 不動產、insurance 保險、vehicle 交通工具、other 其他，網頁版依此顯示類別名稱）、note?、currency（TWD、USD、JPY、EUR，預設 TWD）、value、date（YYYY-MM-DD）。",
   "PUT /manual-assets/:id":

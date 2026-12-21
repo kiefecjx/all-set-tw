@@ -26,3 +26,20 @@ export interface ManualAssetHistoryEntry {
   date: string;
   value: number;
 }
+
+export interface LoanDetailRow {
+  accountId: string;
+  institutionName: string | null;
+  accountName: string | null;
+  annualRate: number;
+  monthlyPayment: number;
+  paymentDay: number;
+  originalPrincipal: number | null;
+  startDate: string | null;
+  endDate: string | null;
+  balance: number;
+  remainingPeriods: number;
+  payoffDate: string | null;
+  paidRatio: number | null;
+  nextPaymentDate: string | null;
+}

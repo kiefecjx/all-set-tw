@@ -670,7 +670,8 @@
         "id": "固定為 1。",
         "revision": "最新來源異動版號。",
         "published": "已完整寫入的結果版號。",
-        "dirty_from": "最早異動日，空字串表示全部重算，發布後重設上界。"
+        "dirty_from": "最早異動日，空字串表示全部重算，發布後重設上界。",
+        "last_published_at": "上次發布時間，供排程重算 debounce。"
       }
     },
     "bank_transaction_results": {
@@ -693,6 +694,21 @@
         "match_type": "轉帳、退款、年費沖銷、卡費或同日退款沖銷。",
         "peer_transaction_id": "對應交易，與帳單擇一。",
         "bill_id": "以帳單辨識繳款時的對應帳單。"
+      }
+    },
+    "loan_terms": {
+      "description": "無法自動同步餘額的貸款條款，依攤還公式每月遞減餘額快照。",
+      "columns": {
+        "account_id": "貸款帳戶。",
+        "annual_rate": "年利率（小數，如 0.025）。",
+        "monthly_payment": "每月應繳金額。",
+        "payment_day": "每月扣款日。",
+        "original_principal": "原始本金，供已還比例計算。",
+        "start_date": "貸款起始日。",
+        "end_date": "合約到期日。",
+        "last_applied_period": "已套用遞減的最後期別（YYYY-MM）。",
+        "created_at": "建立時間。",
+        "updated_at": "更新時間。"
       }
     }
   }

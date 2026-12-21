@@ -7,6 +7,8 @@ import { classificationRoutes } from "./features/classification/route";
 import { connectorRoutes } from "./features/connectors/route";
 import { exchangeRateRoutes } from "./features/exchange-rates/route";
 import { investmentRoutes } from "./features/investments/route";
+import { loanRoutes } from "./features/loans/route";
+import { safelyApplyDueLoanPayments } from "./features/loans/service";
 import { invoiceRoutes } from "./features/invoices/route";
 import { manualAssetRoutes } from "./features/manual-assets/route";
 import { manualTransactionRoutes } from "./features/manual-transactions/route";
@@ -71,6 +73,7 @@ api.route("/", bankNoteRoutes);
 api.get("/runtime", (c) => c.json({ demoMode: isDemoMode(c.env) }));
 api.route("/", ocrRoutes);
 api.route("/", investmentRoutes);
+api.route("/", loanRoutes);
 api.route("/", bankRoutes);
 api.route("/", netWorthRoutes);
 api.route("/", notificationRoutes);
@@ -100,6 +103,7 @@ export default {
       ctx.waitUntil(safelyRefreshBankResults(env.DB, { debounce: true }));
       // Demo deployments never start background work.
       ctx.waitUntil(safelyKickAiClassification(env));
+      ctx.waitUntil(safelyApplyDueLoanPayments(env.DB));
     }
   },
   async queue(batch: MessageBatch<SyncQueueMessage>, env) {

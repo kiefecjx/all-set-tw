@@ -1,7 +1,11 @@
 <script lang="ts">
   import { createQuery } from "@tanstack/svelte-query";
   import { ChevronRight } from "@lucide/svelte";
-  import { exchangeRatesQuery, manualAssetsQuery } from "@/data/assets/queries";
+  import {
+    exchangeRatesQuery,
+    loansQuery,
+    manualAssetsQuery,
+  } from "@/data/assets/queries";
   import { bankAccountsQuery, creditCardBillsQuery } from "@/data/bank/queries";
   import {
     investmentsQuery,
@@ -23,6 +27,7 @@
   import CryptoWorkspace from "./components/CryptoWorkspace.svelte";
   import InvestmentHoldings from "./components/InvestmentHoldings.svelte";
   import InstitutionDetails from "./components/InstitutionDetails.svelte";
+  import LoanDetails from "./components/LoanDetails.svelte";
   import InvestmentWorkspace from "./components/InvestmentWorkspace.svelte";
   import ManualAssets from "./ManualAssets.svelte";
   import { calculateAssetSummary } from "./model/summary";
@@ -37,7 +42,8 @@
       }
     | { key: "investments"; kind: "investments"; label: "投資" }
     | { key: "crypto"; kind: "crypto"; label: "加密貨幣" }
-    | { key: "manual-assets"; kind: "manual-assets"; label: "其他資產" };
+    | { key: "manual-assets"; kind: "manual-assets"; label: "其他資產" }
+    | { key: "loans"; kind: "loans"; label: "貸款明細" };
 
   let { api }: { api: ApiClient } = $props();
 
@@ -46,6 +52,7 @@
   const investments = createQuery(() => investmentsQuery(() => api));
   const trades = createQuery(() => investmentTransactionsQuery(() => api));
   const manual = createQuery(() => manualAssetsQuery(() => api));
+  const loans = createQuery(() => loansQuery(() => api));
   const sync = createAssetSync(() => api);
   const rates = createQuery(() => exchangeRatesQuery(() => api));
 
@@ -87,6 +94,9 @@
       label: group.institution,
       group,
     })),
+    ...((loans.data?.length ?? 0) > 0
+      ? ([{ key: "loans", kind: "loans", label: "貸款明細" }] as const)
+      : []),
     ...(showInvestments
       ? ([{ key: "investments", kind: "investments", label: "投資" }] as const)
       : []),
@@ -310,6 +320,30 @@
               {/each}
             {/if}
 
+            {#if (loans.data?.length ?? 0) > 0}
+              <button
+                class={`grid min-h-[68px] w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b border-ink/8 px-3 py-2 text-left transition hover:bg-ink/3 ${activeKey === "loans" ? "bg-ink/4 shadow-[inset_3px_0_0_var(--color-steel)]" : ""}`}
+                type="button"
+                aria-pressed={activeKey === "loans"}
+                onclick={() => (selectedKey = "loans")}
+              >
+                <span class="min-w-0">
+                  <strong class="block text-sm">貸款明細</strong>
+                  <small class="mt-1 block text-caption text-subtle">
+                    {loans.data?.length} 筆貸款 · 每月自動遞減
+                  </small>
+                </span>
+                <strong class="text-sm tabular-nums text-coral">
+                  {formatCurrency(
+                    (loans.data ?? []).reduce(
+                      (sum, loan) => sum + loan.balance,
+                      0,
+                    ),
+                  )}
+                </strong>
+              </button>
+            {/if}
+
             {#if showInvestments}
               <button
                 class={`grid min-h-[68px] w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b border-ink/8 px-3 py-2 text-left transition hover:bg-ink/3 ${activeKey === "investments" ? "bg-ink/4 shadow-[inset_3px_0_0_var(--color-steel)]" : ""}`}
@@ -381,6 +415,8 @@
               {api}
               accounts={bank.data ?? []}
             />
+          {:else if activeItem?.kind === "loans"}
+            <LoanDetails loans={loans.data ?? []} />
           {:else if activeItem?.kind === "investments"}
             <InvestmentWorkspace
               positions={securityPositions}
@@ -498,6 +534,12 @@
               {/if}
             </div>
           {/each}
+        {/if}
+
+        {#if (loans.data?.length ?? 0) > 0}
+          <div class="border-t border-ink/10 pt-5">
+            <LoanDetails loans={loans.data ?? []} compact />
+          </div>
         {/if}
 
         {#if showInvestments}

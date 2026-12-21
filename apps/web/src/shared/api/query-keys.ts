@@ -24,6 +24,7 @@ export const queryKeys = {
   invoiceTransactionMappingsRange: (from: string, to: string) =>
     ["invoice-transaction-mappings", "range", from, to] as const,
   manualAssets: ["manualAssets"] as const,
+  loans: ["loans"] as const,
   exchangeRates: ["exchange-rates"] as const,
   exchangeRateCurrencies: ["exchange-rates", "currencies"] as const,
   netWorthHistory: ["netWorthHistory"] as const,

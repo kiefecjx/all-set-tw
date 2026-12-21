@@ -8,10 +8,10 @@
 
 ## 目錄
 
-- Tables：42
-- Explicit indexes：57
+- Tables：43
+- Explicit indexes：58
 - Other objects：33
-- Migrations：88
+- Migrations：90
 
 ## Tables
 
@@ -22,11 +22,11 @@
 | [`bank_account_payment_accounts`](#bank_account_payment_accounts) | 使用者手動指定的信用卡或貸款扣款帳戶，優先於銀行提供的自動扣繳帳戶。 | 4 | 0 | 0 |
 | [`bank_accounts`](#bank_accounts) | 各銀行與信用卡連接器同步回來的帳戶主檔；同一個實體帳戶可能同時存在多個來源記錄。 | 24 | 1 | 1 |
 | [`bank_balance_snapshots`](#bank_balance_snapshots) | 帳戶在特定時間點的餘額快照，供資產總值與歷史圖表計算。 | 19 | 1 | 2 |
-| [`bank_result_state`](#bank_result_state) | 銀行交易分類與配對共用的發布狀態。 | 4 | 0 | 0 |
+| [`bank_result_state`](#bank_result_state) | 銀行交易分類與配對共用的發布狀態。 | 5 | 0 | 0 |
 | [`bank_transaction_matches`](#bank_transaction_matches) | 自動配對的交易或帳單依據，每組關聯只記一個方向。 | 4 | 3 | 2 |
 | [`bank_transaction_preferences`](#bank_transaction_preferences) | 使用者對銀行交易的個別偏好：是否排除計算，以及交易備註。 | 5 | 1 | 1 |
 | [`bank_transaction_results`](#bank_transaction_results) | 可由交易、配對與設定重建的最終分類與計算結果。 | 8 | 3 | 0 |
-| [`bank_transactions`](#bank_transactions) | 銀行帳戶、信用卡與其他存款型連接器同步回來的交易明細。 | 19 | 3 | 9 |
+| [`bank_transactions`](#bank_transactions) | 銀行帳戶、信用卡與其他存款型連接器同步回來的交易明細。 | 19 | 3 | 10 |
 | [`classification_categories`](#classification_categories) | 交易與發票使用的分類字典，包含系統預設分類與使用者分類。 | 6 | 0 | 1 |
 | [`classification_overrides`](#classification_overrides) | 使用者對單筆目標資料指定的分類覆寫。 | 6 | 1 | 1 |
 | [`classification_rules`](#classification_rules) | 以文字條件自動判斷交易或其他資料分類的規則。 | 14 | 1 | 2 |
@@ -41,6 +41,7 @@
 | [`invoice_matching_rules`](#invoice_matching_rules) | 使用者在手動配對時建立的部分金額發票配對規則。 | 3 | 0 | 0 |
 | [`invoice_transaction_preferences`](#invoice_transaction_preferences) | 使用者對電子發票與銀行交易是否關聯的決策。 | 5 | 2 | 3 |
 | [`invoices`](#invoices) | 電子發票的抬頭與總額主檔。 | 11 | 0 | 3 |
+| [`loan_terms`](#loan_terms) | 無法自動同步餘額的貸款條款，依攤還公式每月遞減餘額快照。 | 10 | 1 | 0 |
 | [`manual_assets`](#manual_assets) | 使用者手動登錄、無法由銀行或投資連接器同步的資產。 | 6 | 0 | 0 |
 | [`manual_recurring_expenses`](#manual_recurring_expenses) | 手動建立的定期支出預估，不產生交易。 | 9 | 2 | 1 |
 | [`manual_sync_runs`](#manual_sync_runs) | 使用者按下同步後交由 Queue consumer 執行的背景手動同步，讓前端離開或重新整理不影響同步。 | 11 | 0 | 2 |
@@ -357,6 +358,7 @@ CREATE TABLE "bank_balance_snapshots" (
 | 2 | `revision` | 最新來源異動版號。 | INTEGER | NO | — | — | — |
 | 3 | `published` | 已完整寫入的結果版號。 | INTEGER | NO | — | — | — |
 | 4 | `dirty_from` | 最早異動日，空字串表示全部重算，發布後重設上界。 | TEXT | NO | — | — | — |
+| 5 | `last_published_at` | 上次發布時間，供排程重算 debounce。 | TEXT | YES | — | — | — |
 
 #### Foreign keys
 
@@ -374,7 +376,7 @@ CREATE TABLE bank_result_state (
   revision INTEGER NOT NULL,
   published INTEGER NOT NULL,
   dirty_from TEXT NOT NULL
-)
+, last_published_at TEXT)
 ```
 
 ### `bank_transaction_matches`
@@ -544,6 +546,7 @@ CREATE TABLE bank_transaction_results (
 
 | Index | Unique | Partial | 欄位 | 定義 |
 | --- | :---: | :---: | --- | --- |
+| `idx_bank_transactions_pending_unmatched` | 否 | 是 | `posted_date` | `CREATE INDEX idx_bank_transactions_pending_unmatched<br>  ON bank_transactions (posted_date)<br>  WHERE status = 'pending' AND matched_transaction_id IS NULL` |
 | `idx_bank_results_pending` | 否 | 是 | `account_id` | `CREATE INDEX idx_bank_results_pending ON bank_transactions(account_id)<br>  WHERE status = 'pending' AND matched_transaction_id IS NULL` |
 | `idx_bank_transactions_updated_at` | 否 | 否 | `updated_at` | `CREATE INDEX idx_bank_transactions_updated_at<br>  ON bank_transactions (updated_at)` |
 | `idx_bank_transactions_transfer_peer` | 否 | 否 | `transfer_peer_id` | `CREATE INDEX idx_bank_transactions_transfer_peer ON bank_transactions (transfer_peer_id)` |
@@ -1317,6 +1320,52 @@ CREATE TABLE "invoices" (
   updated_at TEXT NOT NULL, excluded_from_calculation INTEGER NOT NULL DEFAULT 0
   CHECK (excluded_from_calculation IN (0, 1)),
   UNIQUE (connector_id, source_id)
+)
+```
+
+### `loan_terms`
+
+> 用途：無法自動同步餘額的貸款條款，依攤還公式每月遞減餘額快照。
+
+#### Columns
+
+| 順序 | 欄位 | 意義 | SQLite type | 可為 NULL | 預設值 | PK 順序 | Generated |
+| ---: | --- | --- | --- | :---: | --- | ---: | --- |
+| 1 | `account_id` | 貸款帳戶。 | TEXT | YES | — | 1 | — |
+| 2 | `annual_rate` | 年利率（小數，如 0.025）。 | REAL | NO | — | — | — |
+| 3 | `monthly_payment` | 每月應繳金額。 | INTEGER | NO | — | — | — |
+| 4 | `payment_day` | 每月扣款日。 | INTEGER | NO | — | — | — |
+| 5 | `original_principal` | 原始本金，供已還比例計算。 | INTEGER | YES | — | — | — |
+| 6 | `start_date` | 貸款起始日。 | TEXT | YES | — | — | — |
+| 7 | `end_date` | 合約到期日。 | TEXT | YES | — | — | — |
+| 8 | `last_applied_period` | 已套用遞減的最後期別（YYYY-MM）。 | TEXT | YES | — | — | — |
+| 9 | `created_at` | 建立時間。 | TEXT | NO | — | — | — |
+| 10 | `updated_at` | 更新時間。 | TEXT | NO | — | — | — |
+
+#### Foreign keys
+
+| 欄位 | 參照表 | 參照欄位 | ON UPDATE | ON DELETE |
+| --- | --- | --- | --- | --- |
+| `account_id` | `bank_accounts` | `id` | NO ACTION | CASCADE |
+
+#### Indexes
+
+—
+
+#### DDL
+
+```sql
+CREATE TABLE loan_terms (
+  account_id TEXT PRIMARY KEY REFERENCES bank_accounts (id) ON DELETE CASCADE,
+  annual_rate REAL NOT NULL,
+  monthly_payment INTEGER NOT NULL,
+  payment_day INTEGER NOT NULL CHECK (payment_day BETWEEN 1 AND 28),
+  original_principal INTEGER,
+  start_date TEXT,
+  end_date TEXT,
+  last_applied_period TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
 )
 ```
 
@@ -2287,6 +2336,8 @@ Migration 是 schema 演進的 source of truth；若要了解某欄位的變更�
 - [`0088_recurring_source_handoff.sql`](../apps/worker/migrations/0088_recurring_source_handoff.sql)
 - [`0089_recurring_source_reconciliation.sql`](../apps/worker/migrations/0089_recurring_source_reconciliation.sql)
 - [`0090_bank_transaction_results.sql`](../apps/worker/migrations/0090_bank_transaction_results.sql)
+- [`0091_refresh_debounce_and_pending_index.sql`](../apps/worker/migrations/0091_refresh_debounce_and_pending_index.sql)
+- [`0092_loan_terms.sql`](../apps/worker/migrations/0092_loan_terms.sql)
 
 ## 程式碼導覽
 
