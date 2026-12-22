@@ -92,13 +92,14 @@ export default {
   fetch: app.fetch,
   async scheduled(_controller, env, ctx) {
     ctx.waitUntil(enqueueScheduledSync(env));
-    // refresh 與 AI 分類跟同步同節奏：每 4 小時一次（一天 6 次），
+    // refresh 與 AI 分類跟同步同節奏：每 12 小時一次（一天 2 次，
+    // UTC 00:00 / 12:00 = 台北 08:00 / 20:00），
     // 不隨 */10 cron 無條件全量重算燒 D1 讀取額度。
     const now = new Date();
     if (
       !isDemoMode(env) &&
       now.getUTCMinutes() < 10 &&
-      now.getUTCHours() % 4 === 0
+      now.getUTCHours() % 12 === 0
     ) {
       ctx.waitUntil(safelyRefreshBankResults(env.DB, { debounce: true }));
       // Demo deployments never start background work.
