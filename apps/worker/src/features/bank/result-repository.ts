@@ -29,6 +29,8 @@ export async function pendingRevision(db: D1Database) {
 
 // 跨日卡費與舊授權可能早於異動日，退款則只往後影響。
 // 既有配對查詢仍負責載入範圍外的消費、競爭扣款與入帳。
+// 未入帳授權只拉回尚未標記 stale 的信用卡 pending：已 stale 的結果
+// 不會再變，每次重算都拉回最早一筆會讓窗口無限往前長。
 export async function resultStartDay(
   db: D1Database,
   start: string,
@@ -50,7 +52,10 @@ export async function resultStartDay(
      FROM windows WHERE coalesce(date(due,'+7 days'),date(closing,'+35 days')) >= (SELECT day FROM bounds)
    UNION ALL
    SELECT min(${bankTransactionDaySql}) FROM bank_transactions txn
-     WHERE status='pending' AND matched_transaction_id IS NULL
+     JOIN bank_accounts acct ON acct.id = txn.account_id
+     LEFT JOIN bank_transaction_results res ON res.transaction_id = txn.id
+     WHERE txn.status='pending' AND txn.matched_transaction_id IS NULL
+       AND acct.account_type='credit' AND coalesce(res.stale_pending, 0) = 0
  )`,
     )
     .bind(start, `-${span + 2} days`)

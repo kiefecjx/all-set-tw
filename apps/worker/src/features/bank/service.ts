@@ -253,6 +253,7 @@ export async function refreshBankResults(
     loadPaymentAccountSources(db),
     matches,
     !start,
+    start,
   );
   const results = computed.map((row) => {
     if (!row.classification)
@@ -302,6 +303,9 @@ async function presentBankTransactions(
   paymentSources: Promise<Settled<PaymentAccountSourceRows>>,
   matches?: BankMatch[],
   complete = false,
+  // 增量重算的窗口起點：rows 已含此日（含）之後全部可見交易，
+  // 配對候選只需補窗口外的對手，不必把窗口內交易再撈一次。
+  boundaryDay = "",
 ) {
   if (!matches) {
     const stored = readPublishedResults(rows);
@@ -320,8 +324,11 @@ async function presentBankTransactions(
       paymentSources,
       complete,
       !!matches,
+      boundaryDay,
     ),
-    complete ? [] : loadRefundPurchaseCandidates(db, transactions, !!matches),
+    complete
+      ? []
+      : loadRefundPurchaseCandidates(db, transactions, !!matches, boundaryDay),
   ]);
   const transferCandidates = matching.transactions;
   const transactionsById = new Map(
@@ -589,6 +596,7 @@ async function loadMatchingContext(
   paymentSources: Promise<Settled<PaymentAccountSourceRows>>,
   complete: boolean,
   strict: boolean,
+  boundaryDay = "",
 ) {
   const paymentAccountByCardId = new Map<string, string | null>();
   const days = new Set<string>();
@@ -665,9 +673,13 @@ async function loadMatchingContext(
   }
 
   try {
+    // 增量窗口內的候選已在 transactions 裡，只撈邊界外的對手日。
+    const candidateDays = boundaryDay
+      ? [...days].filter((day) => day < boundaryDay)
+      : [...days];
     const candidates = complete
       ? []
-      : await listBankTransactionsForTransferMatching(db, [...days]);
+      : await listBankTransactionsForTransferMatching(db, candidateDays);
     const byId = new Map(transactions.map((tx) => [tx.id, tx]));
     for (const tx of candidates) {
       const day = getAutomaticTransferDay(tx);
@@ -697,10 +709,16 @@ async function loadRefundPurchaseCandidates(
   db: D1Database,
   transactions: BankTransactionPageRow[],
   strict: boolean,
+  boundaryDay = "",
 ) {
   const refunds = transactions.filter(isRefundCandidate);
-  const range = refundOriginalDayRange(refunds);
-  if (!range) return [];
+  const fullRange = refundOriginalDayRange(refunds);
+  if (!fullRange) return [];
+  // 增量窗口內的原始消費已在 transactions 裡，只補邊界外的。
+  const range = boundaryDay
+    ? { from: fullRange.from, to: shiftDay(boundaryDay, -1) }
+    : fullRange;
+  if (range.from > range.to) return [];
   try {
     return await listBankTransactionsForRefundMatching(
       db,
