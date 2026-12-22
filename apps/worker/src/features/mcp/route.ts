@@ -15,6 +15,7 @@ import {
   listBankTransactions,
   listInvestmentTransactions,
 } from "./service";
+import { analysisSchema, analyzeActivities } from "./analysis";
 
 const READ_ONLY = { readOnlyHint: true, openWorldHint: false } as const;
 
@@ -46,7 +47,7 @@ async function jsonResult(tool: string, load: () => Promise<unknown>) {
   }
 }
 
-// 本 fork 的 MCP 只開放唯讀 allowlist：whoami、淨資產總覽、投資持倉、買賣明細、銀行明細、同步狀態。
+// 本 fork 的 MCP 只開放唯讀 allowlist：whoami、淨資產總覽、投資持倉、買賣明細、銀行明細、收支統計、同步狀態。
 // 上游的 sync_sources、record_manual_transactions、list_api_endpoints、
 // query_api、call_api 已移除，AI 助理無法觸發同步、寫入資料或呼叫網頁版 API；
 // 同步與設定一律由使用者在網頁版操作。
@@ -125,6 +126,18 @@ function createServer(db: D1Database, accessEmail: string | undefined) {
       jsonResult("list_bank_transactions", () =>
         listBankTransactions(db, input),
       ),
+  );
+
+  server.registerTool(
+    "analyze_activity",
+    {
+      description:
+        "統計指定起訖日內的收入或支出（含頭尾，最多 12 個月份，資料多時按季分查）。預設只計入收支，支出為正、退款為負，台幣金額按目前匯率換算，缺匯率略過並列出。可依 month/category/account/source/merchant 分組排名，跨期排名須用 nextOffset 逐期取齊所有頁，以 account.key 辨識帳戶，加總後再排名。",
+      inputSchema: analysisSchema,
+      annotations: READ_ONLY,
+    },
+    (input) =>
+      jsonResult("analyze_activity", () => analyzeActivities(db, input)),
   );
 
   server.registerTool(
