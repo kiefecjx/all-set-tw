@@ -815,9 +815,12 @@
           description: "由活動頁建立",
         });
     },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: queryKeys.bank });
-      qc.invalidateQueries({ queryKey: queryKeys.classificationRules });
+    onSuccess: async () => {
+      // 等重新載入完成才關對話框，避免明細先跳回舊分類、看起來像沒存。
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: queryKeys.bank }),
+        qc.invalidateQueries({ queryKey: queryKeys.classificationRules }),
+      ]);
       pending = null;
     },
   }));
