@@ -18,6 +18,7 @@ import { notificationRoutes } from "./features/notifications/route";
 import { ocrRoutes } from "./features/ocr/route";
 import { syncRoutes } from "./features/sync/route";
 import { syncReportRoutes } from "./features/sync/reports/route";
+import { refreshBankResultsAfterQueue } from "./features/sync/scheduling/batch-finalization";
 import { syncScheduleRoutes } from "./features/sync/scheduling/route";
 import {
   consumeScheduledSyncQueue,
@@ -109,7 +110,7 @@ export default {
   },
   async queue(batch: MessageBatch<SyncQueueMessage>, env) {
     await consumeScheduledSyncQueue(batch, env);
-    if (!isDemoMode(env))
-      await safelyRefreshBankResults(env.DB, { debounce: true });
+    // 預設批次進行中不逐一重算，由結案統一處理（上游 v1.16.1）。
+    if (!isDemoMode(env)) await refreshBankResultsAfterQueue(env.DB);
   },
 } satisfies ExportedHandler<Env, SyncQueueMessage>;
