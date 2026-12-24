@@ -7,6 +7,11 @@ import {
 } from "./result-repository";
 import {
   listVisibleTransactions,
+  listVisibleTransactionsOnDays,
+  listMatchPeerIds,
+  listPotentialRefundIds,
+  listRuleScanTransactions,
+  listRuleResultDays,
   deletePaymentAccountOverride,
   listBankAccounts,
   listBankTransactions,
@@ -38,6 +43,7 @@ import {
   classificationOverrideLookupIds,
   classifyTransactions,
   isAiClassifiable,
+  matchesClassificationRule,
   type ClassificationResult,
 } from "../classification/service";
 import {
@@ -236,6 +242,21 @@ export async function refreshBankResults(
     return;
   }
   const { revision } = state;
+  // 分類類變更（覆寫／AI／偏好／規則）只記錄 dirty 日期，不動 dirty_from：
+  // 只重算受影響窗口，不從最早歷史交易掃到今天。其他來源維持原增量路徑，
+  // 且原路徑發布時一併清掉 dirty 集合。
+  if (
+    state.start >= "9999-12-31" &&
+    (state.dirtyDays.length > 0 || state.dirtyRuleIds.length > 0)
+  ) {
+    await refreshDirtyWindows(
+      db,
+      revision,
+      state.dirtyDays,
+      state.dirtyRuleIds,
+    );
+    return;
+  }
   const start = await resultStartDay(
     db,
     state.start,
@@ -267,6 +288,98 @@ export async function refreshBankResults(
     start,
     results,
     matches.filter((m) => ids.has(m.id)),
+  );
+}
+
+// 只載入 dirty 日當天交易；同日互轉／沖銷、卡費競爭者、退款原始消費
+// 等配對候選由 presentBankTransactions 補齊並一併發布其結果。
+// 退款對手（90 天）另以配對表與潛在退款查詢補入 rows。
+
+async function refreshDirtyWindows(
+  db: D1Database,
+  revision: number,
+  dirtyDays: string[],
+  dirtyRuleIds: string[],
+) {
+  const days = new Set(dirtyDays);
+  if (dirtyRuleIds.length > 0) {
+    // 規則變更：先前由該規則分類的交易日，加上新 pattern 命中的交易日。
+    // 輕量掃描只讀比對欄位（約交易筆數列），遠低於全量重算的讀取放大。
+    const [resultDays, rules, scan] = await Promise.all([
+      listRuleResultDays(db, dirtyRuleIds),
+      listEnabledClassificationRules(db),
+      listRuleScanTransactions(db),
+    ]);
+    for (const day of resultDays) days.add(day);
+    const changed = rules.filter((rule) => dirtyRuleIds.includes(rule.id));
+    if (changed.length > 0) {
+      for (const tx of scan) {
+        if (
+          tx.day &&
+          changed.some(
+            (rule) =>
+              (!rule.target_type || rule.target_type === "bank_transaction") &&
+              matchesClassificationRule(rule, tx),
+          )
+        ) {
+          days.add(tx.day);
+        }
+      }
+    }
+  }
+  const [windowRows, accounts] = await Promise.all([
+    listVisibleTransactionsOnDays(db, [...days]),
+    listBankAccounts(db),
+  ]);
+  // 補入窗口外的既有配對對手與潛在退款對手，其結果可能被分類變更影響。
+  const windowIds = new Set(windowRows.map((row) => row.id));
+  const purchases = windowRows
+    .filter((row) => row.accountType === "credit" && row.amount < 0)
+    .map((row) => ({
+      accountId: row.accountId,
+      day: getAutomaticTransferDay(row) ?? "",
+    }))
+    .filter((row) => row.day);
+  const [peerIds, refundIds] = await Promise.all([
+    listMatchPeerIds(db, [...windowIds]),
+    listPotentialRefundIds(db, purchases),
+  ]);
+  const extraIds = [...new Set([...peerIds, ...refundIds])].filter(
+    (id) => !windowIds.has(id),
+  );
+  const extraRows =
+    extraIds.length > 0 ? await listBankTransactionsByIds(db, extraIds) : [];
+  const rows = [...windowRows, ...extraRows];
+  const matches: BankMatch[] = [];
+  const candidateResults: (BankResult & { id: string })[] = [];
+  // boundaryDay 傳空字串：配對候選由 presentBankTransactions 依 rows 日期
+  // 自行補齊（同日對手、退款原始消費、卡費帳單窗口），不假設連續區間。
+  const computed = await presentBankTransactions(
+    db,
+    rows,
+    accounts,
+    loadPaymentAccountSources(db),
+    matches,
+    false,
+    "",
+    candidateResults,
+  );
+  const results = computed.map((row) => {
+    if (!row.classification)
+      throw new Error("Missing transaction classification");
+    return { ...row, classification: row.classification };
+  });
+  const ids = new Set([
+    ...rows.map((row) => row.id),
+    ...candidateResults.map((row) => row.id),
+  ]);
+  await publishBankResults(
+    db,
+    revision,
+    "",
+    [...results, ...candidateResults],
+    matches.filter((m) => ids.has(m.id)),
+    [...ids],
   );
 }
 
@@ -306,6 +419,9 @@ async function presentBankTransactions(
   // 增量重算的窗口起點：rows 已含此日（含）之後全部可見交易，
   // 配對候選只需補窗口外的對手，不必把窗口內交易再撈一次。
   boundaryDay = "",
+  // Dirty 窗口重算：配對候選（同日對手、卡費競爭者、退款原始消費）的
+  // 結果也可能改變，一併回傳發布，不必把候選日全部交易拉進 rows。
+  candidateResults?: (BankResult & { id: string })[],
 ) {
   if (!matches) {
     const stored = readPublishedResults(rows);
@@ -546,46 +662,67 @@ async function presentBankTransactions(
       : classification;
   };
 
-  return transactions.map(
-    ({
+  const buildRow = (input: BankTransactionPageRow) => {
+    const {
       effectiveDate: _effectiveDate,
       updatedAt: _updatedAt,
       ...transaction
-    }) => {
-      const classification = automaticCreditOffsetIds.has(transaction.id)
+    } = input;
+    const classification = automaticCreditOffsetIds.has(transaction.id)
+      ? {
+          categoryId: "fee",
+          label: "手續費",
+          source: "auto_offset" as const,
+          excludedFromCalculation: true,
+        }
+      : automaticTransferIds.has(transaction.id)
         ? {
-            categoryId: "fee",
-            label: "手續費",
-            source: "auto_offset" as const,
+            categoryId: "transfer",
+            label: "轉帳",
+            source: "auto_transfer" as const,
             excludedFromCalculation: true,
           }
-        : automaticTransferIds.has(transaction.id)
-          ? {
-              categoryId: "transfer",
-              label: "轉帳",
-              source: "auto_transfer" as const,
-              excludedFromCalculation: true,
-            }
-          : refundOrOffsetClassification(transaction.id);
-      const stalePending = stalePendingIds.has(transaction.id);
-      return {
-        ...normalizeBankTransactionDisplay(transaction),
-        ...(stalePending ? { stalePending: true } : {}),
-        excludedFromCalculation: resolveCalculationExclusion({
-          transferPeerId: transaction.transferPeerId,
-          accountType: transaction.accountType,
-          amount: transaction.amount,
-          description: transaction.description,
-          counterparty: transaction.counterparty,
-          calculationPreference: transaction.calculationPreference,
-          classificationExcludedFromCalculation:
-            classification?.excludedFromCalculation,
-          stalePending,
-        }),
-        classification,
-      };
-    },
-  );
+        : refundOrOffsetClassification(transaction.id);
+    const stalePending = stalePendingIds.has(transaction.id);
+    return {
+      ...normalizeBankTransactionDisplay(transaction),
+      ...(stalePending ? { stalePending: true } : {}),
+      excludedFromCalculation: resolveCalculationExclusion({
+        transferPeerId: transaction.transferPeerId,
+        accountType: transaction.accountType,
+        amount: transaction.amount,
+        description: transaction.description,
+        counterparty: transaction.counterparty,
+        calculationPreference: transaction.calculationPreference,
+        classificationExcludedFromCalculation:
+          classification?.excludedFromCalculation,
+        stalePending,
+      }),
+      classification,
+      stalePending,
+    };
+  };
+  if (candidateResults) {
+    const rowIds = new Set(transactions.map((tx) => tx.id));
+    for (const tx of transactionsForClassification) {
+      if (rowIds.has(tx.id)) continue;
+      const built = buildRow(tx);
+      if (!built.classification) continue;
+      candidateResults.push({
+        id: tx.id,
+        classification: built.classification,
+        excludedFromCalculation: built.excludedFromCalculation,
+        stalePending: built.stalePending,
+      });
+    }
+  }
+  return transactions.map((tx) => {
+    const { stalePending, ...row } = buildRow(tx);
+    return {
+      ...row,
+      ...(stalePending ? { stalePending: true as const } : {}),
+    } as typeof row & { stalePending?: boolean };
+  });
 }
 
 /** 所有同日互轉與卡費候選共用一次交易查詢，包含頁外扣款的同日對手。 */

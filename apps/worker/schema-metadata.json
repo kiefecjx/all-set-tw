@@ -674,6 +674,18 @@
         "last_published_at": "上次發布時間，供排程重算 debounce。"
       }
     },
+    "bank_result_dirty_days": {
+      "description": "分類類變更受影響的交易日集合，refresh 只重算這些日期的窗口。",
+      "columns": {
+        "day": "受影響交易日，發布後清除。"
+      }
+    },
+    "bank_result_dirty_rules": {
+      "description": "變更過的分類規則集合，refresh 以 pattern 與既有結果找回受影響交易日。",
+      "columns": {
+        "rule_id": "變更過的分類規則，發布後清除。"
+      }
+    },
     "bank_transaction_results": {
       "description": "可由交易、配對與設定重建的最終分類與計算結果。",
       "columns": {

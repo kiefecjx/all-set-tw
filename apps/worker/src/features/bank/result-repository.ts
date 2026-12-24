@@ -16,7 +16,7 @@ export type BankMatch = {
 };
 
 export async function pendingRevision(db: D1Database) {
-  return db
+  const state = await db
     .prepare(
       "SELECT revision,dirty_from AS start,last_published_at AS lastPublishedAt FROM bank_result_state WHERE id=1 AND revision <> published",
     )
@@ -25,6 +25,20 @@ export async function pendingRevision(db: D1Database) {
       start: string;
       lastPublishedAt: string | null;
     }>();
+  if (!state) return null;
+  const [days, rules] = await Promise.all([
+    db
+      .prepare("SELECT day FROM bank_result_dirty_days ORDER BY day")
+      .all<{ day: string }>(),
+    db
+      .prepare("SELECT rule_id AS ruleId FROM bank_result_dirty_rules")
+      .all<{ ruleId: string }>(),
+  ]);
+  return {
+    ...state,
+    dirtyDays: days.results.map((row) => row.day).filter(Boolean),
+    dirtyRuleIds: rules.results.map((row) => row.ruleId),
+  };
 }
 
 // 跨日卡費與舊授權可能早於異動日，退款則只往後影響。
@@ -70,6 +84,8 @@ export async function publishBankResults(
   start: string,
   rows: (BankResult & { id: string })[],
   matches: BankMatch[],
+  // Dirty 窗口重算只發布窗口內交易：配對刪除也只限窗口，避免刪掉窗口外既有配對。
+  scopeIds?: string[],
 ) {
   const current =
     "EXISTS (SELECT 1 FROM bank_result_state WHERE id=1 AND revision=?1 AND published<>revision)";
@@ -114,14 +130,23 @@ export async function publishBankResults(
        WHERE a.canonical_account_id IS NOT NULL OR (t.status='pending' AND t.matched_transaction_id IS NOT NULL))`,
       )
       .bind(revision),
-    db
-      .prepare(
-        `DELETE FROM bank_transaction_matches WHERE ${current}
+    scopeIds
+      ? db
+          .prepare(
+            `DELETE FROM bank_transaction_matches WHERE ${current}
+      AND transaction_id IN (SELECT value FROM json_each(?3))
+      AND (transaction_id, match_type) NOT IN
+      (SELECT value->>'id',value->>'type' FROM json_each(?2))`,
+          )
+          .bind(revision, links, JSON.stringify(scopeIds))
+      : db
+          .prepare(
+            `DELETE FROM bank_transaction_matches WHERE ${current}
       AND (?3='' OR transaction_id IN (SELECT txn.id FROM bank_transactions txn WHERE (${bankTransactionDaySql}) >= ?3))
       AND (transaction_id, match_type) NOT IN
       (SELECT value->>'id',value->>'type' FROM json_each(?2))`,
-      )
-      .bind(revision, links, start),
+          )
+          .bind(revision, links, start),
     db
       .prepare(
         `INSERT INTO bank_transaction_matches (transaction_id,match_type,peer_transaction_id,bill_id)
@@ -130,6 +155,18 @@ export async function publishBankResults(
       WHERE peer_transaction_id IS NOT excluded.peer_transaction_id OR bill_id IS NOT excluded.bill_id`,
       )
       .bind(revision, links),
+    db
+      .prepare(
+        `DELETE FROM bank_result_dirty_days WHERE EXISTS
+      (SELECT 1 FROM bank_result_state WHERE id=1 AND revision=?1 AND published<>revision)`,
+      )
+      .bind(revision),
+    db
+      .prepare(
+        `DELETE FROM bank_result_dirty_rules WHERE EXISTS
+      (SELECT 1 FROM bank_result_state WHERE id=1 AND revision=?1 AND published<>revision)`,
+      )
+      .bind(revision),
     db
       .prepare(
         "UPDATE bank_result_state SET published=revision, dirty_from='9999-12-31', last_published_at=datetime('now') WHERE id=1 AND revision=? AND published<>revision",

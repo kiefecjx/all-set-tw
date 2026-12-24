@@ -228,4 +228,132 @@ describe("增量重算（隔離 D1）", () => {
       ).results,
     ).toEqual(incrementalMatches);
   });
+
+  it("歷史交易改分類只記 dirty 日期，窗口重算與全量一致", async () => {
+    await db
+      .prepare(
+        `INSERT INTO classification_overrides
+           (id, target_type, target_id, category_id, created_at, updated_at)
+         VALUES ('ov-old-buy', 'bank_transaction', 'old-buy', 'food', ?, ?)`,
+      )
+      .bind(now, now)
+      .run();
+    // 不把 dirty_from 拉回 2026-01-06，只記錄 dirty 日期
+    const state = await db
+      .prepare("SELECT dirty_from FROM bank_result_state WHERE id = 1")
+      .first<{ dirty_from: string }>();
+    expect(state?.dirty_from).toBe("9999-12-31");
+    expect(
+      (await db.prepare("SELECT day FROM bank_result_dirty_days").all())
+        .results,
+    ).toEqual([{ day: "2026-01-06" }]);
+
+    await refreshBankResults(db);
+    const windowResults = (
+      await db
+        .prepare(
+          "SELECT * FROM bank_transaction_results ORDER BY transaction_id",
+        )
+        .all()
+    ).results;
+    const windowMatches = (
+      await db
+        .prepare(
+          "SELECT * FROM bank_transaction_matches ORDER BY transaction_id, match_type",
+        )
+        .all()
+    ).results;
+    expect(windowResults).toContainEqual(
+      expect.objectContaining({
+        transaction_id: "old-buy",
+        category_id: "food",
+        classification_source: "override",
+      }),
+    );
+    // 窗口外既有配對不可被刪
+    expect(windowMatches).toContainEqual(
+      expect.objectContaining({
+        transaction_id: "refund-in",
+        match_type: "refund",
+      }),
+    );
+    expect(
+      (await db.prepare("SELECT day FROM bank_result_dirty_days").all())
+        .results,
+    ).toEqual([]);
+
+    await db
+      .prepare(
+        "UPDATE bank_result_state SET revision = revision + 1, dirty_from = '' WHERE id = 1",
+      )
+      .run();
+    await refreshBankResults(db);
+    expect(
+      (
+        await db
+          .prepare(
+            "SELECT * FROM bank_transaction_results ORDER BY transaction_id",
+          )
+          .all()
+      ).results,
+    ).toEqual(windowResults);
+    expect(
+      (
+        await db
+          .prepare(
+            "SELECT * FROM bank_transaction_matches ORDER BY transaction_id, match_type",
+          )
+          .all()
+      ).results,
+    ).toEqual(windowMatches);
+  });
+
+  it("新增分類規則只記 dirty 規則，窗口重算與全量一致", async () => {
+    await db
+      .prepare(
+        `INSERT INTO classification_rules
+           (id, category_id, target_type, field, operator, pattern, priority,
+            enabled, is_system, excluded_from_calculation, created_at, updated_at)
+         VALUES ('rule-restaurant', 'food', 'bank_transaction', 'description',
+                 'contains', '範例餐廳', 200, 1, 0, 0, ?, ?)`,
+      )
+      .bind(now, now)
+      .run();
+    const state = await db
+      .prepare("SELECT dirty_from FROM bank_result_state WHERE id = 1")
+      .first<{ dirty_from: string }>();
+    expect(state?.dirty_from).toBe("9999-12-31");
+
+    await refreshBankResults(db);
+    const windowResults = (
+      await db
+        .prepare(
+          "SELECT * FROM bank_transaction_results ORDER BY transaction_id",
+        )
+        .all()
+    ).results;
+    expect(windowResults).toContainEqual(
+      expect.objectContaining({
+        transaction_id: "card-posted",
+        category_id: "food",
+        classification_source: "user_rule",
+      }),
+    );
+
+    await db
+      .prepare(
+        "UPDATE bank_result_state SET revision = revision + 1, dirty_from = '' WHERE id = 1",
+      )
+      .run();
+    await refreshBankResults(db);
+    expect(
+      (
+        await db
+          .prepare(
+            "SELECT * FROM bank_transaction_results ORDER BY transaction_id",
+          )
+          .all()
+      ).results,
+    ).toEqual(windowResults);
+  });
 });

@@ -232,6 +232,108 @@ export async function listVisibleTransactions(db: D1Database, start: string) {
     .all();
 }
 
+/** Dirty 窗口重算：只載入指定日期集合的可見交易，不掃 dirty 日之後全部歷史。 */
+export async function listVisibleTransactionsOnDays(
+  db: D1Database,
+  days: string[],
+) {
+  if (days.length === 0) return [];
+  return bankTransactionQuery(db)
+    .where(
+      and(
+        visibleBankTransactionFilter,
+        sql`(${bankTransactionDay}) IN (SELECT value FROM json_each(${JSON.stringify(days)}))`,
+      ),
+    )
+    .orderBy(desc(txn.effectiveDate), desc(txn.updatedAt), desc(txn.id))
+    .all();
+}
+
+/** 窗口內交易的既有配對對手（雙向），分類變更可能改變對手結果。 */
+export async function listMatchPeerIds(db: D1Database, ids: string[]) {
+  if (ids.length === 0) return [];
+  const rows = await db
+    .prepare(
+      `SELECT DISTINCT peer_transaction_id AS id FROM bank_transaction_matches
+       WHERE peer_transaction_id IS NOT NULL
+         AND transaction_id IN (SELECT value FROM json_each(?1))
+       UNION
+       SELECT DISTINCT transaction_id AS id FROM bank_transaction_matches
+       WHERE peer_transaction_id IN (SELECT value FROM json_each(?1))`,
+    )
+    .bind(JSON.stringify(ids))
+    .all<{ id: string }>();
+  return rows.results.map((row) => row.id);
+}
+
+/**
+ * 潛在退款對手：窗口內信用卡消費之後 90 天內的同卡正額交易。
+ * 消費分類／排除狀態改變可能讓原本未配對的退款改配或改分類。
+ */
+export async function listPotentialRefundIds(
+  db: D1Database,
+  purchases: { accountId: string; day: string }[],
+) {
+  if (purchases.length === 0) return [];
+  const rows = await db
+    .prepare(
+      `SELECT DISTINCT txn.id AS id
+       FROM bank_transactions txn
+       JOIN bank_accounts account ON account.id = txn.account_id
+       JOIN json_each(?1) seed
+         ON seed.value->>'accountId' = txn.account_id
+        AND (${bankTransactionDaySql}) >= seed.value->>'day'
+        AND (${bankTransactionDaySql}) <= date(seed.value->>'day', '+90 days')
+       WHERE account.canonical_account_id IS NULL
+         AND account.account_type = 'credit'
+         AND txn.amount > 0
+         AND (txn.status <> 'pending' OR txn.matched_transaction_id IS NULL)`,
+    )
+    .bind(JSON.stringify(purchases))
+    .all<{ id: string }>();
+  return rows.results.map((row) => row.id);
+}
+
+/** 規則變更時輕量掃描找受影響交易日：只讀比對需要的欄位。 */
+export async function listRuleScanTransactions(db: D1Database) {
+  const rows = await db
+    .prepare(
+      `SELECT txn.id AS id, txn.description AS description,
+              txn.counterparty AS counterparty, txn.source_id AS sourceId,
+              txn.amount AS amount, account.account_type AS accountType,
+              (${bankTransactionDaySql}) AS day
+       FROM bank_transactions txn
+       JOIN bank_accounts account ON account.id = txn.account_id
+       WHERE account.canonical_account_id IS NULL
+         AND (txn.status <> 'pending' OR txn.matched_transaction_id IS NULL)`,
+    )
+    .all<{
+      id: string;
+      description: string | null;
+      counterparty: string | null;
+      sourceId: string;
+      amount: number;
+      accountType: string | null;
+      day: string;
+    }>();
+  return rows.results;
+}
+
+/** 先前由指定規則分類的交易日（規則刪除／改版時找回）。 */
+export async function listRuleResultDays(db: D1Database, ruleIds: string[]) {
+  if (ruleIds.length === 0) return [];
+  const rows = await db
+    .prepare(
+      `SELECT DISTINCT (${bankTransactionDaySql}) AS day
+       FROM bank_transactions txn
+       JOIN bank_transaction_results res ON res.transaction_id = txn.id
+       WHERE res.classification_rule_id IN (SELECT value FROM json_each(?1))`,
+    )
+    .bind(JSON.stringify(ruleIds))
+    .all<{ day: string }>();
+  return rows.results.map((row) => row.day).filter(Boolean);
+}
+
 export async function listBankTransactions(
   db: D1Database,
   limit: number,
