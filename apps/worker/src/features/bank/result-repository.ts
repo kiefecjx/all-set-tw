@@ -123,11 +123,21 @@ export async function publishBankResults(
   }
   const links = JSON.stringify(matches);
   statements.push(
+    // 清理 canonical 帳戶與已配對 pending 的殘留結果。拆成兩句走索引
+    // （account_id 索引、matched_transaction_id partial index），
+    // 原本 JOIN + OR 會全掃 bank_transactions，每次 publish 都付約兩倍交易列數。
     db
       .prepare(
         `DELETE FROM bank_transaction_results WHERE ${current} AND transaction_id IN
-      (SELECT t.id FROM bank_transactions t JOIN bank_accounts a ON t.account_id=a.id
-       WHERE a.canonical_account_id IS NOT NULL OR (t.status='pending' AND t.matched_transaction_id IS NOT NULL))`,
+      (SELECT t.id FROM bank_transactions t
+       WHERE t.account_id IN (SELECT id FROM bank_accounts WHERE canonical_account_id IS NOT NULL))`,
+      )
+      .bind(revision),
+    db
+      .prepare(
+        `DELETE FROM bank_transaction_results WHERE ${current} AND transaction_id IN
+      (SELECT id FROM bank_transactions
+       WHERE status='pending' AND matched_transaction_id IS NOT NULL)`,
       )
       .bind(revision),
     scopeIds

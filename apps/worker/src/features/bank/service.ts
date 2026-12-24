@@ -242,6 +242,24 @@ export async function refreshBankResults(
     return;
   }
   const { revision } = state;
+  // 空轉防護：revision 被 bump 但 dirty_from 是未來哨兵值、dirty 集合也空，
+  // 代表沒有任何交易需要重算（例如分類變更的目標交易已不存在）。
+  // 直接標記 published 返回，不掃交易表；否則會落入下方增量路徑，
+  // resultStartDay 可能被 pending/帳單窗口拉回過去而近乎全量重算，
+  // 且 published 不追上 revision 會讓每次讀取都即時計算。
+  if (
+    state.start >= "9999-12-31" &&
+    state.dirtyDays.length === 0 &&
+    state.dirtyRuleIds.length === 0
+  ) {
+    await db
+      .prepare(
+        "UPDATE bank_result_state SET published = revision, last_published_at = datetime('now') WHERE id = 1 AND revision = ? AND published <> revision",
+      )
+      .bind(revision)
+      .run();
+    return;
+  }
   // 分類類變更（覆寫／AI／偏好／規則）只記錄 dirty 日期，不動 dirty_from：
   // 只重算受影響窗口，不從最早歷史交易掃到今天。其他來源維持原增量路徑，
   // 且原路徑發布時一併清掉 dirty 集合。

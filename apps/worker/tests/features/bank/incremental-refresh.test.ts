@@ -356,4 +356,58 @@ describe("增量重算（隔離 D1）", () => {
       ).results,
     ).toEqual(windowResults);
   });
+
+  it("無 dirty 的空轉 refresh 不讀交易表，只標記 published", async () => {
+    const before = (
+      await db
+        .prepare(
+          "SELECT * FROM bank_transaction_results ORDER BY transaction_id",
+        )
+        .all()
+    ).results;
+    // 模擬 revision 被 bump 但沒有任何 dirty（dirty_from 維持哨兵值、集合為空）
+    await db
+      .prepare(
+        "UPDATE bank_result_state SET revision = revision + 1, dirty_from = '9999-12-31' WHERE id = 1",
+      )
+      .run();
+
+    const preparedSql: string[] = [];
+    const countingDb = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === "prepare") {
+          return (sql: string) => {
+            preparedSql.push(sql);
+            return target.prepare(sql);
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }) as D1Database;
+
+    await refreshBankResults(countingDb);
+
+    // 只查 state/dirty 集合與標記 published，不碰交易與結果表
+    expect(
+      preparedSql.filter((sql) =>
+        /bank_transactions|bank_transaction_results|bank_transaction_matches/.test(
+          sql,
+        ),
+      ),
+    ).toEqual([]);
+    const state = await db
+      .prepare("SELECT revision, published FROM bank_result_state WHERE id = 1")
+      .first<{ revision: number; published: number }>();
+    expect(state?.published).toBe(state?.revision);
+    expect(
+      (
+        await db
+          .prepare(
+            "SELECT * FROM bank_transaction_results ORDER BY transaction_id",
+          )
+          .all()
+      ).results,
+    ).toEqual(before);
+  });
 });
