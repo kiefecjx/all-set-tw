@@ -3,12 +3,14 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTestD1 } from "../../helpers/d1";
 import { activityRoutes } from "../../../src/features/activity/route";
 import {
+  getActivityItemsInRange,
   linkInvoiceToTransaction,
   MappingDateMismatchError,
 } from "../../../src/features/activity/service";
 import { searchActivity } from "../../../src/features/activity/search-service";
 import { getBankTransactionsByIds } from "../../../src/features/bank/service";
 import { getInvoicesByIds } from "../../../src/features/invoices/service";
+import { analyzeActivities } from "../../../src/features/mcp/analysis";
 import {
   getCashFlow,
   getMonthlyCashFlow,
@@ -385,5 +387,132 @@ describe("跨日手動配對的發票（隔離 D1）", () => {
     expect(
       new Set([...first.items, ...second.items].map((item) => item.id)).size,
     ).toBe(60);
+  });
+
+  it("analyze_activity 單月查詢下推發票配對區間並略過多餘資料表，統計結果不變", async () => {
+    const stamp = "2026-10-20T00:00:00Z";
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO invoices (id, connector_id, source_id, invoice_number, invoice_date, seller_name, amount, created_at, updated_at)
+           VALUES ('old-inv-2022', 'einvoice', 'old-inv-2022', 'ZZ00000001', '2022-05-01', '遠古商店', 999, ?, ?)`,
+        )
+        .bind(stamp, stamp),
+      db
+        .prepare(
+          `INSERT INTO invoice_transaction_preferences (invoice_id, transaction_id, decision, created_at, updated_at)
+           VALUES ('old-inv-2022', NULL, 'separate', ?, ?)`,
+        )
+        .bind(stamp, stamp),
+      db
+        .prepare(
+          `INSERT INTO investment_transactions
+             (id, connector_id, account_id, source_id, symbol, name, asset_type, trade_date, posted_date, transaction_name, quantity, price, amount, currency, created_at, updated_at)
+           VALUES ('trade-oct-1', 'sinotrade', 'acct-inv', 'trade-oct-1', '2330', '台積電', 'stock', '2026-10-15', '2026-10-17', '現股買進', 100, 1000, -100000, 'TWD', ?, ?)`,
+        )
+        .bind(stamp, stamp),
+    ]);
+
+    const preparedSql: string[] = [];
+    const countingDb = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === "prepare") {
+          return (sql: string) => {
+            preparedSql.push(sql);
+            return target.prepare(sql);
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }) as D1Database;
+
+    // 1. 全來源＋商家分組（無搜尋字詞）：應下推發票配對區間、保留跨月發票配對商家名稱，且不查 investment_transactions
+    preparedSql.length = 0;
+    const byMerchant = await analyzeActivities(countingDb, {
+      from: "2026-10-01",
+      to: "2026-10-31",
+      flow: "expense",
+      groupBy: ["merchant"],
+    });
+    expect(byMerchant.totalGroups).toBe(2);
+    expect(byMerchant.groups).toEqual([
+      expect.objectContaining({
+        group: { merchant: "範例商店" },
+        sum: 500,
+        count: 1,
+      }),
+      expect.objectContaining({
+        group: { merchant: "範例扣款" },
+        sum: 480,
+        count: 1,
+      }),
+    ]);
+    expect(
+      preparedSql.some((sql) => sql.includes("investment_transactions")),
+    ).toBe(false);
+    const prefSql = preparedSql.find((sql) =>
+      sql.includes("invoice_transaction_preferences"),
+    );
+    expect(prefSql).toBeDefined();
+    expect(prefSql).toMatch(/in\s*\(select\s+"id"\s+from\s+"invoices"/i);
+
+    // 2. 純銀行來源＋分類分組（無搜尋字詞、無商家分組）：一併略過發票與投資表，結果與完整載入一致
+    preparedSql.length = 0;
+    const pureBank = await analyzeActivities(countingDb, {
+      from: "2026-10-01",
+      to: "2026-10-31",
+      flow: "expense",
+      source: "bank",
+      groupBy: ["category"],
+    });
+    expect(
+      preparedSql.some((sql) =>
+        /investment_transactions|invoice_transaction_preferences|invoice_matching_rules|\binvoices\b/i.test(
+          sql,
+        ),
+      ),
+    ).toBe(false);
+
+    const fullItems = await getActivityItemsInRange(
+      db,
+      { from: "2026-10-01", to: "2026-11-01" },
+      { includeTrades: true, includeInvoices: true },
+    );
+    const expectedSum = fullItems
+      .filter(
+        (item) =>
+          item.source === "bank" &&
+          activityDateKey(item).startsWith("2026-10") &&
+          !item.excludedFromCalculation &&
+          (item.amount ?? 0) < 0,
+      )
+      .reduce((acc, item) => acc - (item.amount ?? 0), 0);
+    expect(
+      pureBank.groups.reduce(
+        (acc, row) =>
+          acc + ("sum" in row && typeof row.sum === "number" ? row.sum : 0),
+        0,
+      ),
+    ).toBe(expectedSum);
+    expect(expectedSum).toBe(980);
+
+    // 3. 帶搜尋字詞時：正常查詢發票品項與投資成交，跨月手動配對發票明細命中不變
+    preparedSql.length = 0;
+    const withQuery = await analyzeActivities(countingDb, {
+      from: "2026-10-01",
+      to: "2026-10-31",
+      flow: "expense",
+      query: "補充包",
+    });
+    expect(withQuery.groups).toEqual([
+      expect.objectContaining({ sum: 500, count: 1 }),
+    ]);
+    expect(
+      preparedSql.some((sql) => sql.includes("investment_transactions")),
+    ).toBe(true);
+    expect(preparedSql.some((sql) => sql.includes("invoice_line_items"))).toBe(
+      true,
+    );
   });
 });

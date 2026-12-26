@@ -9,9 +9,9 @@
 ## 目錄
 
 - Tables：45
-- Explicit indexes：58
+- Explicit indexes：59
 - Other objects：33
-- Migrations：94
+- Migrations：95
 
 ## Tables
 
@@ -27,7 +27,7 @@
 | [`bank_result_state`](#bank_result_state) | 銀行交易分類與配對共用的發布狀態。 | 5 | 0 | 0 |
 | [`bank_transaction_matches`](#bank_transaction_matches) | 自動配對的交易或帳單依據，每組關聯只記一個方向。 | 4 | 3 | 2 |
 | [`bank_transaction_preferences`](#bank_transaction_preferences) | 使用者對銀行交易的個別偏好：是否排除計算，以及交易備註。 | 5 | 1 | 1 |
-| [`bank_transaction_results`](#bank_transaction_results) | 可由交易、配對與設定重建的最終分類與計算結果。 | 8 | 3 | 0 |
+| [`bank_transaction_results`](#bank_transaction_results) | 可由交易、配對與設定重建的最終分類與計算結果。 | 8 | 3 | 1 |
 | [`bank_transactions`](#bank_transactions) | 銀行帳戶、信用卡與其他存款型連接器同步回來的交易明細。 | 19 | 3 | 10 |
 | [`classification_categories`](#classification_categories) | 交易與發票使用的分類字典，包含系統預設分類與使用者分類。 | 6 | 0 | 1 |
 | [`classification_overrides`](#classification_overrides) | 使用者對單筆目標資料指定的分類覆寫。 | 6 | 1 | 1 |
@@ -542,7 +542,9 @@ CREATE TABLE "bank_transaction_preferences" (
 
 #### Indexes
 
-—
+| Index | Unique | Partial | 欄位 | 定義 |
+| --- | :---: | :---: | --- | --- |
+| `idx_bank_transaction_results_rule` | 否 | 是 | `classification_rule_id` | `CREATE INDEX idx_bank_transaction_results_rule<br>  ON bank_transaction_results (classification_rule_id)<br>  WHERE classification_rule_id IS NOT NULL` |
 
 #### DDL
 
@@ -2400,6 +2402,7 @@ Migration 是 schema 演進的 source of truth；若要了解某欄位的變更�
 - [`0094_merge_legacy_card_transactions.sql`](../apps/worker/migrations/0094_merge_legacy_card_transactions.sql)
 - [`0095_incremental_refresh.sql`](../apps/worker/migrations/0095_incremental_refresh.sql)
 - [`0096_dirty_windows.sql`](../apps/worker/migrations/0096_dirty_windows.sql)
+- [`0097_bank_transaction_results_rule_index.sql`](../apps/worker/migrations/0097_bank_transaction_results_rule_index.sql)
 
 ## 程式碼導覽
 

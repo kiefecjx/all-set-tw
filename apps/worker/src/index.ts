@@ -1,4 +1,8 @@
-import { safelyRefreshBankResults } from "./features/bank/service";
+import {
+  readBankResultRevision,
+  refreshBankResultsAfterWrite,
+  safelyRefreshBankResults,
+} from "./features/bank/service";
 import { activityRoutes } from "./features/activity/route";
 import { bankCalculationRoutes } from "./features/bank/calculation-route";
 import { bankNoteRoutes } from "./features/bank/note-route";
@@ -45,12 +49,8 @@ export const api = honoFactory.createApp();
 api.use("*", accessMiddleware);
 api.use("*", demoReadOnlyMiddleware);
 api.use("*", async (c, next) => {
-  await next();
-  if (
-    c.res.status >= 400 ||
-    ["GET", "HEAD", "OPTIONS"].includes(c.req.method) ||
-    isDemoMode(c.env)
-  ) {
+  if (["GET", "HEAD", "OPTIONS"].includes(c.req.method) || isDemoMode(c.env)) {
+    await next();
     return;
   }
   let executionCtx: typeof c.executionCtx | undefined;
@@ -59,7 +59,18 @@ api.use("*", async (c, next) => {
   } catch {
     // 測試環境未提供 ExecutionContext。
   }
-  executionCtx?.waitUntil(safelyRefreshBankResults(c.env.DB));
+  if (!executionCtx) {
+    await next();
+    return;
+  }
+  const beforeRevision = await readBankResultRevision(c.env.DB);
+  await next();
+  if (c.res.status >= 400) {
+    return;
+  }
+  executionCtx.waitUntil(
+    refreshBankResultsAfterWrite(c.env.DB, beforeRevision),
+  );
 });
 api.use("/connectors/:connectorId/*", connectorContextMiddleware);
 
@@ -109,8 +120,9 @@ export default {
     }
   },
   async queue(batch: MessageBatch<SyncQueueMessage>, env) {
-    await consumeScheduledSyncQueue(batch, env);
-    // 預設批次進行中不逐一重算，由結案統一處理（上游 v1.16.1）。
-    if (!isDemoMode(env)) await refreshBankResultsAfterQueue(env.DB);
+    const { aiScanContinues } = await consumeScheduledSyncQueue(batch, env);
+    // 預設批次與分段 AI 分類進行中不逐一重算，分別由結案或最後一段統一處理。
+    if (!isDemoMode(env) && !aiScanContinues)
+      await refreshBankResultsAfterQueue(env.DB);
   },
 } satisfies ExportedHandler<Env, SyncQueueMessage>;

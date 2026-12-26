@@ -1,7 +1,19 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createTestD1 } from "../../helpers/d1";
-import { refreshBankResults } from "../../../src/features/bank/service";
+import {
+  listRuleResultDays,
+  listVisibleTransactions,
+} from "../../../src/features/bank/repository";
+import {
+  WRITE_REFRESH_SETTLE_MS,
+  refreshBankResults,
+} from "../../../src/features/bank/service";
 import { resultStartDay } from "../../../src/features/bank/result-repository";
+import type { Env } from "../../../src/platform/env";
+
+vi.mock("cloudflare:workers", () => ({ DurableObject: class {} }));
+
+import { api } from "../../../src/index";
 
 // 增量重算必須與全量重算產出相同結果：帳單異動只從繳款窗口起算、
 // 已 stale 的 pending 不拉回窗口、配對候選只補邊界外對手。
@@ -409,5 +421,260 @@ describe("增量重算（隔離 D1）", () => {
           .all()
       ).results,
     ).toEqual(before);
+  });
+
+  it("增量查詢與規則反查皆命中對應索引，不退回排序全表掃描", async () => {
+    const capturedSql: string[] = [];
+    const explainDb = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === "prepare") {
+          return (sql: string) => {
+            capturedSql.push(sql);
+            return target.prepare(sql);
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }) as D1Database;
+
+    await listVisibleTransactions(explainDb, "2026-10-01");
+    const visibleSql = capturedSql.find((sql) =>
+      /from\s+"bank_transactions"/i.test(sql),
+    );
+    expect(visibleSql).toBeDefined();
+    expect(visibleSql).not.toMatch(/ORDER BY/i);
+
+    capturedSql.length = 0;
+    await resultStartDay(explainDb, "2026-10-01", 6);
+    const startDaySql = capturedSql[0]!;
+    expect(startDaySql).toContain("INDEXED BY idx_bank_results_pending");
+
+    capturedSql.length = 0;
+    await listRuleResultDays(explainDb, ["rule-restaurant"]);
+    const ruleDaysSql = capturedSql[0]!;
+
+    const explain = async (sql: string, ...params: unknown[]) =>
+      (
+        await db
+          .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+          .bind(...params)
+          .all<{ detail: string }>()
+      ).results
+        .map((row) => row.detail)
+        .join("\n");
+
+    const visiblePlan = await explain(visibleSql!, "2026-10-01");
+    expect(visiblePlan).toContain("idx_bank_transactions_transaction_day");
+    expect(visiblePlan).not.toContain(
+      "idx_bank_transactions_effective_updated",
+    );
+    expect(visiblePlan).not.toContain("USE TEMP B-TREE FOR ORDER BY");
+
+    const startDayPlan = await explain(startDaySql, "2026-10-01", "-8 days");
+    expect(startDayPlan).toContain("idx_bank_results_pending");
+
+    const ruleDaysPlan = await explain(
+      ruleDaysSql,
+      JSON.stringify(["rule-restaurant"]),
+    );
+    expect(ruleDaysPlan).toContain("idx_bank_transaction_results_rule");
+  });
+
+  it("連續 API 寫入於 3 秒靜置窗口內合併為 1 次重算，不推進版號的寫入不觸發重算", async () => {
+    const realSetTimeout = globalThis.setTimeout;
+    const settleCallbacks: Array<() => void> = [];
+    const timeoutSpy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      callback: (...args: unknown[]) => void,
+      ms?: number,
+      ...args: unknown[]
+    ) => {
+      if (ms === WRITE_REFRESH_SETTLE_MS) {
+        settleCallbacks.push(() => callback(...args));
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      }
+      return realSetTimeout(callback, ms, ...args);
+    }) as typeof setTimeout);
+
+    try {
+      let publishCount = 0;
+      const countingDb = new Proxy(db, {
+        get(target, prop, receiver) {
+          if (prop === "batch") {
+            return async (statements: D1PreparedStatement[]) => {
+              publishCount += 1;
+              return target.batch(statements);
+            };
+          }
+          if (prop === "prepare") {
+            return (sql: string) => {
+              if (
+                sql.includes(
+                  "UPDATE bank_result_state SET published = revision",
+                )
+              ) {
+                publishCount += 1;
+              }
+              return target.prepare(sql);
+            };
+          }
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      }) as D1Database;
+
+      const waitUntilPromises: Promise<unknown>[] = [];
+      const executionCtx = {
+        waitUntil(promise: Promise<unknown>) {
+          waitUntilPromises.push(promise);
+        },
+        passThroughOnException() {},
+      } as unknown as ExecutionContext;
+      const testEnv = { DB: countingDb, LOCAL_DEV_MODE: "true" } as Env;
+
+      const sendApi = (method: string, path: string, body?: unknown) =>
+        api.fetch(
+          new Request(`http://localhost${path}`, {
+            method,
+            headers: body ? { "Content-Type": "application/json" } : undefined,
+            body: body ? JSON.stringify(body) : undefined,
+          }),
+          testEnv,
+          executionCtx,
+        );
+
+      // 連續 3 次推進 revision 的寫入
+      expect(
+        (
+          await sendApi(
+            "PUT",
+            "/classification/overrides/bank_transaction/old-buy",
+            { categoryId: "shopping" },
+          )
+        ).status,
+      ).toBe(200);
+
+      expect(
+        (
+          await sendApi(
+            "PUT",
+            "/classification/overrides/bank_transaction/card-posted",
+            { categoryId: "shopping" },
+          )
+        ).status,
+      ).toBe(200);
+
+      expect(
+        (
+          await sendApi("PATCH", "/bank/transactions/old-buy/calculation", {
+            excludedFromCalculation: true,
+          })
+        ).status,
+      ).toBe(200);
+
+      // 純備註寫入不推進 revision，不應排入 3 秒靜置計時器也不觸發重算
+      expect(
+        (
+          await sendApi("PUT", "/bank/transactions/old-buy/note", {
+            note: "測試備註",
+          })
+        ).status,
+      ).toBe(200);
+
+      // 等 waitUntil 內的目標版號查詢掛上 3 秒 setTimeout
+      await vi.waitFor(() => {
+        expect(settleCallbacks).toHaveLength(3);
+      });
+
+      // 靜置期間尚未發布，但讀取會自動退回即時計算最新結果
+      expect(publishCount).toBe(0);
+      const pendingState = await db
+        .prepare(
+          "SELECT revision, published FROM bank_result_state WHERE id = 1",
+        )
+        .first<{ revision: number; published: number }>();
+      expect(pendingState!.published).toBeLessThan(pendingState!.revision);
+
+      const liveReadRes = await sendApi(
+        "GET",
+        "/bank/transactions?ids=old-buy",
+      );
+      expect(liveReadRes.status).toBe(200);
+      const liveBody = (await liveReadRes.json()) as Array<{
+        id: string;
+        excludedFromCalculation: boolean;
+        classification: { categoryId: string };
+      }>;
+      expect(liveBody).toEqual([
+        expect.objectContaining({
+          id: "old-buy",
+          excludedFromCalculation: true,
+          classification: expect.objectContaining({ categoryId: "shopping" }),
+        }),
+      ]);
+
+      // 前兩次寫入的 3 秒計時器到期時，因已有更新寫入接手，皆直接退出不重算
+      settleCallbacks[0]!();
+      settleCallbacks[1]!();
+      await Promise.all([
+        waitUntilPromises[0],
+        waitUntilPromises[1],
+        waitUntilPromises[3],
+      ]);
+      expect(publishCount).toBe(0);
+
+      // 最後一次推進 revision 寫入的 3 秒計時器到期：合併執行唯一 1 次重算並發布
+      settleCallbacks[2]!();
+      await Promise.all(waitUntilPromises);
+      expect(publishCount).toBe(1);
+
+      const settledState = await db
+        .prepare(
+          "SELECT revision, published FROM bank_result_state WHERE id = 1",
+        )
+        .first<{ revision: number; published: number }>();
+      expect(settledState!.published).toBe(settledState!.revision);
+
+      const coalescedResults = (
+        await db
+          .prepare(
+            "SELECT * FROM bank_transaction_results ORDER BY transaction_id",
+          )
+          .all()
+      ).results;
+
+      // 已發布常態下，純備註寫入完全不排入計時器也不重算
+      waitUntilPromises.length = 0;
+      settleCallbacks.length = 0;
+      expect(
+        (
+          await sendApi("PUT", "/bank/transactions/old-buy/note", {
+            note: "更新備註",
+          })
+        ).status,
+      ).toBe(200);
+      await Promise.all(waitUntilPromises);
+      expect(settleCallbacks).toHaveLength(0);
+      expect(publishCount).toBe(1);
+
+      // 與強制全量重算比對結果完全一致
+      await db
+        .prepare(
+          "UPDATE bank_result_state SET revision = revision + 1, dirty_from = '' WHERE id = 1",
+        )
+        .run();
+      await refreshBankResults(db);
+      expect(
+        (
+          await db
+            .prepare(
+              "SELECT * FROM bank_transaction_results ORDER BY transaction_id",
+            )
+            .all()
+        ).results,
+      ).toEqual(coalescedResults);
+    } finally {
+      timeoutSpy.mockRestore();
+    }
   });
 });

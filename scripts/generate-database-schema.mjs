@@ -93,7 +93,14 @@ function runWrangler(args) {
   }
 }
 
+let queryCounter = 0;
+
 function runJsonQuery(sql) {
+  const queryFilePath = join(
+    persistencePath,
+    `schema-query-${++queryCounter}.sql`,
+  );
+  writeFileSync(queryFilePath, sql, "utf8");
   const output = runWrangler([
     "d1",
     "execute",
@@ -102,8 +109,8 @@ function runJsonQuery(sql) {
     "--persist-to",
     persistencePath,
     "--json",
-    "--command",
-    sql,
+    "--file",
+    queryFilePath,
   ]);
 
   let response;
@@ -260,7 +267,10 @@ function readTableDetails(schemaObjects) {
 
 function markdownValue(value) {
   if (value === null || value === undefined || value === "") return "—";
-  return String(value).replaceAll("|", "\\|").replaceAll("\n", "<br>");
+  return String(value)
+    .replaceAll("\r\n", "\n")
+    .replaceAll("|", "\\|")
+    .replaceAll("\n", "<br>");
 }
 
 function normalizeSql(sql) {

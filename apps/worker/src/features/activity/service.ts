@@ -61,6 +61,11 @@ export async function loadLinkedCounterparts(
   return { transactions: linkedTransactions, invoices: linkedInvoices };
 }
 
+export interface GetActivityItemsOptions {
+  includeTrades?: boolean;
+  includeInvoices?: boolean;
+}
+
 /**
  * 依活動頁相同步驟組出區間內的活動：補帳戶類型、去重、配對發票後建立項目。
  * 呼叫端若只需要部分月份，應自行以活動日期篩選。
@@ -68,20 +73,28 @@ export async function loadLinkedCounterparts(
 export async function getActivityItemsInRange(
   db: D1Database,
   range: MonthDateRange,
+  options: GetActivityItemsOptions = {},
 ) {
+  const { includeTrades = true, includeInvoices = true } = options;
   const [bank, invoiceRows, trades, preferences, rules] = await Promise.all([
     getBankRange(db, range),
-    getInvoicesRange(db, range),
-    getInvestmentTransactionsRange(db, range),
-    listInvoiceTransactionPreferences(db),
-    listInvoiceMatchingRules(db),
+    includeInvoices ? getInvoicesRange(db, range) : Promise.resolve([]),
+    includeTrades
+      ? getInvestmentTransactionsRange(db, range)
+      : Promise.resolve([]),
+    includeInvoices
+      ? listInvoiceTransactionPreferences(db, range)
+      : Promise.resolve([]),
+    includeInvoices ? listInvoiceMatchingRules(db) : Promise.resolve([]),
   ]);
-  const linked = await loadLinkedCounterparts(
-    db,
-    bank.transactions,
-    invoiceRows,
-    preferences,
-  );
+  const linked = includeInvoices
+    ? await loadLinkedCounterparts(
+        db,
+        bank.transactions,
+        invoiceRows,
+        preferences,
+      )
+    : { transactions: [], invoices: [] };
   const invoices = [...invoiceRows, ...linked.invoices];
   const accounts = new Map(
     bank.accounts.map((account) => [

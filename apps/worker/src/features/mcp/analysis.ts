@@ -164,8 +164,18 @@ export async function analyzeActivities(db: D1Database, input: AnalysisInput) {
   const end = new Date(to);
   end.setUTCDate(end.getUTCDate() + 1);
   const range = { from, to: end.toISOString().slice(0, 10) };
+  const hasQuery = Boolean(input.query?.trim());
+  const includeInvoices =
+    hasQuery ||
+    groupBy.includes("merchant") ||
+    (input.source !== "bank" &&
+      input.source !== "card" &&
+      input.source !== "manual");
   const [items, rateRows] = await Promise.all([
-    getActivityItemsInRange(db, range),
+    getActivityItemsInRange(db, range, {
+      includeTrades: hasQuery,
+      includeInvoices,
+    }),
     getExchangeRates(db),
   ]);
   const rates = Object.fromEntries(

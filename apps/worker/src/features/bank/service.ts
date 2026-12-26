@@ -1,6 +1,8 @@
 import {
+  currentRevision,
   resultStartDay,
   pendingRevision,
+  pendingRevisionNumber,
   publishBankResults,
   type BankMatch,
   type BankResult,
@@ -407,6 +409,54 @@ export async function safelyRefreshBankResults(
 ) {
   try {
     await refreshBankResults(db, options);
+  } catch {
+    console.error("[bank] 無法更新交易計算結果，暫用即時計算");
+  }
+}
+
+export const WRITE_REFRESH_SETTLE_MS = 3_000;
+const latestWriteTickets = new WeakMap<D1Database, number>();
+
+export async function readBankResultRevision(db: D1Database | undefined) {
+  if (!db || typeof db.prepare !== "function") return null;
+  try {
+    return await currentRevision(db);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 後緣版號靜置合併閘門：僅在寫入實際推進 revision 時排入 3 秒靜置，
+ * 連續寫入期間後續請求接手最新 ticket／revision，只由最後一次寫入執行一次重算。
+ */
+export async function refreshBankResultsAfterWrite(
+  db: D1Database,
+  beforeRevision: number | null,
+  options: {
+    settleMs?: number;
+    wait?: (ms: number) => Promise<void>;
+  } = {},
+) {
+  try {
+    const target = await pendingRevisionNumber(db);
+    if (
+      target === null ||
+      (beforeRevision !== null && target <= beforeRevision)
+    ) {
+      return;
+    }
+    const ticket = (latestWriteTickets.get(db) ?? 0) + 1;
+    latestWriteTickets.set(db, ticket);
+    const settleMs = options.settleMs ?? WRITE_REFRESH_SETTLE_MS;
+    const wait =
+      options.wait ??
+      ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+    await wait(settleMs);
+    if (latestWriteTickets.get(db) !== ticket) return;
+    const current = await pendingRevisionNumber(db);
+    if (current !== target) return;
+    await safelyRefreshBankResults(db);
   } catch {
     console.error("[bank] 無法更新交易計算結果，暫用即時計算");
   }

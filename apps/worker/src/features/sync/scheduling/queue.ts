@@ -94,31 +94,38 @@ export async function enqueueManualSyncRun(
 export async function consumeScheduledSyncQueue(
   batch: MessageBatch<SyncQueueMessage>,
   env: Env,
-) {
+): Promise<{ aiScanContinues: boolean }> {
   if (isDemoMode(env)) {
     for (const message of batch.messages) {
       await parkMessageInDemoMode(message, env);
     }
-    return;
+    return { aiScanContinues: false };
   }
+
+  let aiScanContinues = false;
+  let hasOtherMessage = false;
 
   for (const message of batch.messages) {
     if (message.body.type === "run-einvoice-chunk") {
+      hasOtherMessage = true;
       await consumeEinvoiceChunkMessage(message, env);
       continue;
     }
     if (message.body.type === "run-tdcc-chunk") {
+      hasOtherMessage = true;
       await consumeTdccChunkMessage(message, env);
       continue;
     }
     if (message.body.type === "run-manual-sync") {
+      hasOtherMessage = true;
       await consumeManualSyncMessage(message, env);
       continue;
     }
     if (message.body.type === "run-ai-classification") {
-      await consumeAiClassificationMessage(message, env);
+      aiScanContinues = await consumeAiClassificationMessage(message, env);
       continue;
     }
+    hasOtherMessage = true;
     if (message.body.type === "finalize-scheduled-batch") {
       await finalizeDefaultScheduleBatch(env);
       message.ack();
@@ -141,6 +148,8 @@ export async function consumeScheduledSyncQueue(
     }
     message.ack();
   }
+
+  return { aiScanContinues: aiScanContinues && !hasOtherMessage };
 }
 
 // Demo mode must not contact external services. Scheduler kicks are stateless
@@ -316,10 +325,13 @@ async function consumeAiClassificationMessage(
   message: Message<SyncQueueMessage>,
   env: Env,
 ) {
+  let continues = false;
   try {
     const result = await processAiClassification(env);
-    if (result.status === "continue")
+    if (result.status === "continue") {
       await enqueueAiClassification(env, AI_CLASSIFICATION_CHAIN_DELAY_SECONDS);
+      continues = true;
+    }
   } catch (error) {
     console.error(
       JSON.stringify({
@@ -329,4 +341,5 @@ async function consumeAiClassificationMessage(
     );
   }
   message.ack();
+  return continues;
 }

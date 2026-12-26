@@ -228,7 +228,6 @@ export async function listVisibleTransactions(db: D1Database, start: string) {
         start ? sql`(${bankTransactionDay}) >= ${start}` : undefined,
       ),
     )
-    .orderBy(desc(txn.effectiveDate), desc(txn.updatedAt), desc(txn.id))
     .all();
 }
 
@@ -245,7 +244,6 @@ export async function listVisibleTransactionsOnDays(
         sql`(${bankTransactionDay}) IN (SELECT value FROM json_each(${JSON.stringify(days)}))`,
       ),
     )
-    .orderBy(desc(txn.effectiveDate), desc(txn.updatedAt), desc(txn.id))
     .all();
 }
 

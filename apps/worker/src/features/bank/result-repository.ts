@@ -15,6 +15,24 @@ export type BankMatch = {
   bill?: string;
 };
 
+export async function currentRevision(db: D1Database) {
+  return (
+    (await db
+      .prepare("SELECT revision FROM bank_result_state WHERE id=1")
+      .first<number>("revision")) ?? null
+  );
+}
+
+export async function pendingRevisionNumber(db: D1Database) {
+  return (
+    (await db
+      .prepare(
+        "SELECT revision FROM bank_result_state WHERE id=1 AND revision <> published",
+      )
+      .first<number>("revision")) ?? null
+  );
+}
+
 export async function pendingRevision(db: D1Database) {
   const state = await db
     .prepare(
@@ -65,7 +83,7 @@ export async function resultStartDay(
    SELECT min(CASE WHEN due IS NULL OR closing<=due THEN closing ELSE date(due,'-25 days') END)
      FROM windows WHERE coalesce(date(due,'+7 days'),date(closing,'+35 days')) >= (SELECT day FROM bounds)
    UNION ALL
-   SELECT min(${bankTransactionDaySql}) FROM bank_transactions txn
+   SELECT min(${bankTransactionDaySql}) FROM bank_transactions txn INDEXED BY idx_bank_results_pending
      JOIN bank_accounts acct ON acct.id = txn.account_id
      LEFT JOIN bank_transaction_results res ON res.transaction_id = txn.id
      WHERE txn.status='pending' AND txn.matched_transaction_id IS NULL
