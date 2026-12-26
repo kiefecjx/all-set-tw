@@ -1,4 +1,60 @@
+import { connectorBankCode, connectorList } from "../connector-catalog";
+
 export type BankTransactionStatus = "pending" | "posted";
+
+/** 判斷帳戶所屬機構所需的最小欄位。 */
+export interface BankInstitutionIdentity {
+  connectorId: string;
+  institutionName?: string | null;
+  bankCode?: string | null;
+}
+
+/**
+ * 帳戶所屬機構的識別鍵。同一資料來源不等於同一家銀行：麻布匯入
+ * （connectorId='moneybook'）與集保交割帳戶都橫跨多家銀行，必須以
+ * 銀行代碼或機構名稱判定；手動／匯入帳戶沒有 bankCode 時，用機構
+ * 名稱對照 catalog 標題（例如「中國信託」對到「中國信託商業銀行」）。
+ */
+export function bankInstitutionKey(account: BankInstitutionIdentity): string {
+  const bankCode =
+    account.bankCode ??
+    connectorBankCode(account.connectorId) ??
+    connectorList.find(
+      (connector) =>
+        account.institutionName &&
+        (connector.title === account.institutionName ||
+          connector.title.startsWith(account.institutionName) ||
+          account.institutionName.startsWith(connector.title)),
+    )?.bankCode;
+  if (bankCode) return `bank:${bankCode}`;
+  return account.institutionName
+    ? `institution:${account.institutionName}`
+    : `connector:${account.connectorId}`;
+}
+
+/** 兩個帳戶是否屬於同一家銀行（依機構身分，不依資料來源）。 */
+export function isSameBankInstitution(
+  left: BankInstitutionIdentity,
+  right: BankInstitutionIdentity,
+): boolean {
+  return bankInstitutionKey(left) === bankInstitutionKey(right);
+}
+
+/**
+ * 麻布匯入的歷史帳戶只有交易、沒有餘額快照，且多與同步帳戶重複，
+ * 不能當扣款帳戶（貸款帳戶除外，其餘額以匯入／手動維護為準）。
+ */
+export function isHistoricalImportedAccount(account: {
+  connectorId: string;
+  accountType?: string | null;
+  balance?: number | null;
+}): boolean {
+  return (
+    account.connectorId === "moneybook" &&
+    account.balance == null &&
+    account.accountType !== "loan"
+  );
+}
 
 /**
  * 即時授權超過此天數仍未配對到入帳明細時，視為逾期未入帳（例如預授權金額不同、分期或取消），

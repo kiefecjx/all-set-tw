@@ -1,6 +1,10 @@
 <script lang="ts">
   import { ChevronDown } from "@lucide/svelte";
   import { useQueryClient } from "@tanstack/svelte-query";
+  import {
+    isHistoricalImportedAccount,
+    isSameBankInstitution,
+  } from "@taiwan-fin-hub/shared";
   import type { BankAccountRow } from "@/data/bank/types";
   import type { ApiClient } from "@/shared/api/client";
   import { formatBankAccountName } from "@/shared/format/financial";
@@ -28,26 +32,29 @@
   let saving = $state(false);
   let error = $state<string | null>(null);
 
-  // 與 Worker 驗證相同：同幣別或台幣的活存類帳戶才能扣款（外幣帳單可由台幣帳戶扣繳）。
+  // 與 Worker 驗證相同：同幣別或台幣的活存類帳戶才能扣款（外幣帳單可由台幣帳戶扣繳）；
+  // 麻布匯入的歷史帳戶沒有餘額且與同步帳戶重複，不列為候選。
   const candidates = $derived(
     accounts.filter(
       (item) =>
         !NON_PAYMENT_TYPES.has(item.accountType ?? "") &&
+        !isHistoricalImportedAccount(item) &&
         (item.currency === account.currency || item.currency === "TWD"),
     ),
   );
   const accountsById = $derived(
     new Map(accounts.map((item) => [item.id, item])),
   );
-  // 同一資料來源即同一家銀行。
+  // 同銀行依機構身分判定，不依資料來源：麻布匯入貸款與各銀行歷史帳戶
+  // 共用 connectorId，依來源判定會把他行帳戶誤列「同銀行」。
   const sameBank = $derived(
-    candidates.filter((item) => item.connectorId === account.connectorId),
+    candidates.filter((item) => isSameBankInstitution(item, account)),
   );
   /** 依銀行分組，同銀行排第一，其他銀行依名稱排序。 */
   const groups = $derived.by(() => {
     const others = new Map<string, BankAccountRow[]>();
     for (const item of candidates) {
-      if (item.connectorId === account.connectorId) continue;
+      if (isSameBankInstitution(item, account)) continue;
       const key = item.institutionName ?? "其他";
       others.set(key, [...(others.get(key) ?? []), item]);
     }
@@ -81,10 +88,9 @@
 
   /** 他行帳戶顯示完整名稱，收合時才看得出是哪家銀行。 */
   function optionLabel(item: BankAccountRow) {
-    const name =
-      item.connectorId === account.connectorId
-        ? accountLabel(item)
-        : fullLabel(item);
+    const name = isSameBankInstitution(item, account)
+      ? accountLabel(item)
+      : fullLabel(item);
     return account.currency === "TWD" ? name : `${name}（${item.currency}）`;
   }
 

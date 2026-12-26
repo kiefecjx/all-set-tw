@@ -1,4 +1,8 @@
-import type { BankAccountResponse } from "@taiwan-fin-hub/shared";
+import {
+  isHistoricalImportedAccount,
+  isSameBankInstitution,
+  type BankAccountResponse,
+} from "@taiwan-fin-hub/shared";
 import type { listBankAccounts, listPaymentAccountSources } from "./repository";
 
 type AccountRow = Awaited<ReturnType<typeof listBankAccounts>>[number];
@@ -26,11 +30,15 @@ const NON_PAYMENT_TYPES = new Set([
  * 換匯自動扣繳）；信用卡、貸款、定存與儲值帳戶不能扣款。
  */
 export function canPayFrom(
-  payer: Pick<AccountRow, "accountType" | "currency">,
+  payer: Pick<
+    AccountRow,
+    "accountType" | "currency" | "connectorId" | "balance"
+  >,
   target: Pick<AccountRow, "currency">,
 ) {
   return (
     !NON_PAYMENT_TYPES.has(payer.accountType ?? "") &&
+    !isHistoricalImportedAccount(payer) &&
     (payer.currency === target.currency || payer.currency === "TWD")
   );
 }
@@ -104,13 +112,15 @@ export function resolvePaymentAccounts(
       });
       continue;
     }
-    // 銀行沒提供扣款資料時，以同一資料來源（同銀行）唯一的同幣別存款帳戶推測。
+    // 銀行沒提供扣款資料時，以同銀行唯一的同幣別存款帳戶推測。同銀行依
+    // 機構身分判定，不依資料來源：麻布匯入的貸款與各銀行歷史帳戶共用
+    // connectorId，依來源判定會把他行帳戶誤認同銀行。
     // 銀行明確顯示未設定或扣款帳戶對不到時不推測，避免誤用其他帳戶的餘額。
     const sameBank =
       source.autopayStatus === null
         ? candidates.filter(
             (item) =>
-              item.connectorId === target.connectorId &&
+              isSameBankInstitution(item, target) &&
               item.currency === target.currency,
           )
         : [];
