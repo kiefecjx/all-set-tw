@@ -354,7 +354,11 @@ describe("MCP 端點的授權邊界", () => {
       "Cf-Access-Jwt-Assertion": await token("valid"),
     });
     expect(response.status).toBe(200);
-    expect(await response.text()).toContain("owner@example.com");
+    const payload = await response.text();
+    expect(payload).toContain("owner@example.com");
+    expect(payload).toContain(
+      '"structuredContent":{"email":"owner@example.com"}',
+    );
   });
 
   it.each([

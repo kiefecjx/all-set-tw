@@ -28,6 +28,7 @@
     bankNoticePages,
     connectorCatalog,
     type ConnectorCapability,
+    type ConnectorCredentialField,
   } from "@taiwan-fin-hub/shared";
   import WeekdayPicker from "../components/WeekdayPicker.svelte";
   import {
@@ -88,7 +89,9 @@
     /** 解除連結完成後關閉面板，來源回到「新增資料來源」清單。 */
     onUnlinked: () => void;
   } = $props();
-  const fields = $derived(connectorCatalog[connectorId].credentialFields);
+  const fields: readonly ConnectorCredentialField[] = $derived(
+    connectorCatalog[connectorId].credentialFields,
+  );
   const qc = useQueryClient();
   const settings = createQuery(() =>
     connectorSettingsQuery(() => api, connectorId),
@@ -1491,17 +1494,23 @@
       source="cathaybk"
     />
   {:else if captchaBank}
+    {#if (connectorId === "nextbank" || connectorId === "hncb") && !demoMode && jobs.isSuccess && (!job?.lastStatus || job.lastStatus === "failed")}
+      {@const notCredentialError =
+        job?.lastStatus === "failed" ? "，並非帳密錯誤" : ""}
+      <p
+        role="note"
+        class="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800"
+      >
+        {#if connectorId === "nextbank"}
+          銀行網頁版目前暫停服務，暫時無法同步{notCredentialError}。恢復時間請留意銀行官方公告，期間可先使用官方
+          App 查看帳戶。
+        {:else}
+          華南網銀登入已新增人機驗證，無法自動登入{notCredentialError}，之後可能無法同步。存款可改由集保
+          e 存摺同步，信用卡請使用官方 App 查看。
+        {/if}
+      </p>
+    {/if}
     {#if connectorId === "nextbank"}
-      {#if !demoMode && jobs.isSuccess && (!job?.lastStatus || job.lastStatus === "failed")}
-        <p
-          role="note"
-          class="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800"
-        >
-          銀行網頁版目前暫停服務，暫時無法同步{job?.lastStatus === "failed"
-            ? "，並非帳密錯誤"
-            : ""}。恢復時間請留意銀行官方公告，期間可先使用官方 App 查看帳戶。
-        </p>
-      {/if}
       <section
         aria-label="同步進度"
         aria-live="polite"
@@ -1872,6 +1881,9 @@
                 : connectorId !== "tdcc" || tdccCredentialsComplete),
             )}
             {@const hasReplacement = Boolean(String(values[field.key] ?? ""))}
+            {@const hintId = field.hint
+              ? `tfh-${connectorId}-${field.key}-hint`
+              : undefined}
             <label class="grid gap-1.5 text-sm font-medium">
               <span class="flex flex-wrap items-center gap-2">
                 <span>{field.label}</span>
@@ -1915,6 +1927,7 @@
                   type={field.type}
                   disabled={sinotradeCredentialLocked}
                   name={`tfh-${connectorId}-${field.key}`}
+                  aria-describedby={hintId}
                   autocomplete={field.type === "password"
                     ? "new-password"
                     : "off"}
@@ -1936,6 +1949,11 @@
                 />
               {/if}
             </label>
+            {#if field.hint}
+              <p id={hintId} class="-mt-1.5 text-xs text-muted-foreground">
+                {field.hint}
+              </p>
+            {/if}
           {/each}
         </div>
         <div

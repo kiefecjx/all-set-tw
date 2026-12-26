@@ -19,12 +19,24 @@ import { analysisSchema, analyzeActivities } from "./analysis";
 
 const READ_ONLY = { readOnlyHint: true, openWorldHint: false } as const;
 
-/** 以 JSON 文字回傳；錯誤只回通用訊息，細節消毒後寫入 log。 */
-async function jsonResult(tool: string, load: () => Promise<unknown>) {
+/** 組合成功回應：同時回傳 structuredContent 與序列化後的文字內容（content）以相容各 MCP 用戶端。 */
+function structuredResult(structuredContent: Record<string, unknown>) {
+  return {
+    structuredContent,
+    content: [
+      { type: "text" as const, text: JSON.stringify(structuredContent) },
+    ],
+  };
+}
+
+/** 成功時同時回傳 structuredContent 與序列化後的文字內容（content）以相容各 MCP 用戶端，陣列以 results 包裝。錯誤只回通用訊息，細節消毒後寫入 log。 */
+async function jsonResult(
+  tool: string,
+  load: () => Promise<Record<string, unknown> | unknown[]>,
+) {
   try {
-    return {
-      content: [{ type: "text" as const, text: JSON.stringify(await load()) }],
-    };
+    const data = await load();
+    return structuredResult(Array.isArray(data) ? { results: data } : data);
   } catch (error) {
     if (error instanceof McpToolInputError)
       return {
@@ -62,9 +74,10 @@ function createServer(db: D1Database, accessEmail: string | undefined) {
       annotations: READ_ONLY,
     },
     async () => ({
+      structuredContent: { email: accessEmail ?? null },
       content: [
         {
-          type: "text",
+          type: "text" as const,
           text: accessEmail
             ? `已登入：${accessEmail}`
             : "已通過驗證，但沒有可顯示的 email（本機開發或 service token）。",
