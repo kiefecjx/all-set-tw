@@ -20,6 +20,7 @@
     ArrowDown,
     Check,
     Link2,
+    Repeat2,
     Unlink2,
     ArrowLeft,
     ChevronRight,
@@ -33,6 +34,7 @@
   import Badge from "@/shared/ui/Badge.svelte";
   import Input from "@/shared/ui/Input.svelte";
   import Select from "@/shared/ui/Select.svelte";
+  import Switch from "@/shared/ui/Switch.svelte";
   import TabsList from "@/shared/ui/TabsList.svelte";
   import TabsTrigger from "@/shared/ui/TabsTrigger.svelte";
   import {
@@ -90,6 +92,7 @@
   } from "./model/list";
   import {
     filterActivities,
+    isCountedUnmatchedInvoice,
     type ActivityCategoryFilter,
     type ActivityFlowFilter,
     type ActivitySourceFilter,
@@ -124,7 +127,15 @@
     recentMonthKeys,
     shiftMonth,
   } from "@/shared/date-range";
-  let { api, subpageOpen }: { api: ApiClient; subpageOpen: boolean } = $props();
+  let {
+    api,
+    subpageOpen,
+    openRecurring,
+  }: {
+    api: ApiClient;
+    subpageOpen: boolean;
+    openRecurring: () => void;
+  } = $props();
   const isDesktop = new MediaQuery("(min-width: 744px)");
   const initialSelectedMonth = currentActivityMonthKey();
   // Keep API ranges and month options anchored to the same Taipei month key.
@@ -186,9 +197,30 @@
   let flow = $state<ActivityFlowFilter>(
     entry === "income" || entry === "expense" ? entry : "all",
   );
-  let excludedOnly = $state(false);
+  /** 從月收支摘要開啟的檢查清單，與收支、分類篩選互斥。 */
+  let reviewList = $state<ReviewList | null>(null);
+  const showExcludedKey = "taiwan-fin-hub-activity-show-excluded";
+  /** 月份明細是否一併列出不計入收支的活動，記在此裝置。 */
+  let showExcluded = $state(readShowExcluded());
+  function readShowExcluded() {
+    try {
+      return localStorage.getItem(showExcludedKey) === "true";
+    } catch {
+      return false;
+    }
+  }
+  function setShowExcluded(value: boolean) {
+    showExcluded = value;
+    reviewList = null;
+    try {
+      localStorage.setItem(showExcludedKey, String(showExcluded));
+    } catch {
+      // 無法儲存時只套用於本次開啟。
+    }
+  }
   let source = $state<ActivitySourceFilter>("all");
   let search = $state("");
+  type ReviewList = "excluded" | "unmatchedInvoices";
   const analysisFlows = ["expense", "income"] as const;
   let monthlySummary = $state<HTMLElement>();
   let submittedSearch = $state("");
@@ -298,9 +330,8 @@
     selectedMonth: string;
     trendEnd: string;
     flow: ActivityFlowFilter;
-    source: ActivitySourceFilter;
     category: ActivityCategoryFilter | null;
-    excludedOnly: boolean;
+    reviewList: ReviewList | null;
     scroll: number;
     rootScroll: number;
   } | null = null;
@@ -309,16 +340,15 @@
       selectedMonth,
       trendEnd,
       flow,
-      source,
       category: selectedCategory,
-      excludedOnly,
+      reviewList,
       scroll: window.scrollY,
       rootScroll: document.getElementById("root")?.scrollTop ?? 0,
     };
     flow = "all";
     source = "all";
     selectedCategory = null;
-    excludedOnly = false;
+    reviewList = null;
     categorySheet.key = null;
     searchTime = "all";
     searchFrom = "";
@@ -329,6 +359,7 @@
     search = "";
     submittedSearch = "";
     minAmount = maxAmount = undefined;
+    source = "all";
     cashFlowInclusion = "all";
     detailKey = null;
     if (savedMonthly) {
@@ -337,9 +368,8 @@
       selectedMonth = saved.selectedMonth;
       trendEnd = saved.trendEnd;
       flow = saved.flow;
-      source = saved.source;
       selectedCategory = saved.category;
-      excludedOnly = saved.excludedOnly;
+      reviewList = saved.reviewList;
       void tick().then(() => {
         window.scrollTo({ top: saved.scroll, behavior: "instant" });
         document
@@ -437,6 +467,62 @@
         cancelAnimationFrame(raf2);
         clearTimeout(timer);
         panel.removeEventListener("transitionend", onTransitionEnd);
+      },
+    };
+  }
+  /** 一般狀態不佔版面，只標示待入帳、逾期未入帳與已配對發票。 */
+  function notableStatus(item: ActivityItem) {
+    const label = activityStatusLabel(item);
+    return ["已入帳", "已完成", "已開立"].includes(label) ? undefined : label;
+  }
+  /** 待入帳與已配對發票是正常狀態，只有逾期未入帳需要提醒。 */
+  function statusTone(item: ActivityItem) {
+    return item.status === "pending" && item.stalePending
+      ? "font-medium text-amber-700"
+      : "text-subtle";
+  }
+  /**
+   * 拆出用來分辨帳戶的末碼，版面不足時只截斷名稱。
+   * 支援「名稱 末四碼 1234」、「名稱 · 末四碼 1234」、「名稱 · 1234」與只有「末五碼 12345」。
+   */
+  function splitAccountName(value: string) {
+    const match = value.match(
+      /^(.*?)(?:(?:^| (?:· )?)末[四五]碼 | · )(\d{4,5})$/,
+    );
+    return match ? { name: match[1], suffix: match[2] } : { name: value };
+  }
+  /** 開啟明細時把焦點移入並限制在面板內，Esc 關閉後回到原本的活動列。 */
+  function focusDetail(node: HTMLElement) {
+    const previous = document.activeElement as HTMLElement | null;
+    node.focus({ preventScroll: true });
+    function onKeydown(event: KeyboardEvent) {
+      // 上面還開著其他視窗時，交給該視窗處理。
+      const dialogs = document.querySelectorAll("[role=dialog], dialog[open]");
+      if (dialogs[dialogs.length - 1] !== node) return;
+      if (event.key === "Escape") {
+        // 底下的分類明細也監聽 Esc，一次只關一層。
+        event.stopPropagation();
+        // 備註編輯期間（輸入框存在時）不關閉，避免遺失草稿。
+        if (!node.querySelector("textarea")) closeDetail();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const targets = [
+        ...node.querySelectorAll<HTMLElement>(
+          "button:not(:disabled), select:not(:disabled), input:not(:disabled), textarea, a[href]",
+        ),
+      ];
+      const edge = event.shiftKey ? targets[0] : targets.at(-1);
+      if (document.activeElement !== edge && document.activeElement !== node)
+        return;
+      event.preventDefault();
+      (event.shiftKey ? targets.at(-1) : targets[0])?.focus();
+    }
+    window.addEventListener("keydown", onKeydown, true);
+    return {
+      destroy() {
+        window.removeEventListener("keydown", onKeydown, true);
+        previous?.focus({ preventScroll: true });
       },
     };
   }
@@ -663,10 +749,6 @@
             !linkedOnlyTransactionIds.has(item.transactionId),
         ),
   );
-  // 沒有手動記錄的使用者不會看到「手動」來源。
-  const hasManualItems = $derived(
-    source === "manual" || rawItems.some((item) => item.manual),
-  );
   const detailItem = $derived(
     rawItems.find((item) => activityKey(item) === detailKey),
   );
@@ -704,6 +786,9 @@
   const excludedMonthlyCount = $derived(
     monthlyCalculatedItems.filter((item) => item.excludedFromCalculation)
       .length,
+  );
+  const unmatchedInvoices = $derived(
+    monthlyCalculatedItems.filter(isCountedUnmatchedInvoice),
   );
   const incomeSlices = $derived(
     buildActivityCategorySlices(monthlyCalculatedItems, "income", rateValues),
@@ -749,7 +834,14 @@
       source,
       search: submittedSearch,
       category: selectedCategory,
-      excludedOnly,
+      // 月份明細預設隱藏不計入收支的活動，可用開關或月收支下方的「查看」列出；搜尋已由 API 篩選。
+      cashFlowInclusion:
+        reviewList === "excluded"
+          ? "excluded"
+          : searching || showExcluded
+            ? "all"
+            : "included",
+      unmatchedInvoicesOnly: reviewList === "unmatchedInvoices",
     }),
   );
   const fillingSearchBatch = $derived(
@@ -1027,7 +1119,7 @@
   }
   function chooseFlow(nextFlow: ActivityFlowFilter, clearCategory = true) {
     flow = nextFlow;
-    excludedOnly = false;
+    reviewList = null;
     if (clearCategory) selectedCategory = null;
   }
   function switchActivityView(view: "list" | "analysis") {
@@ -1035,10 +1127,10 @@
     // 由長列表中段切換時，讓新頁籤從摘要下方開始閱讀。
     monthlySummary?.scrollIntoView({ block: "nearest" });
   }
-  function showExcludedActivities() {
+  function showReviewList(list: ReviewList) {
     activityView = "list";
     chooseFlow("all");
-    excludedOnly = true;
+    reviewList = list;
     void tick().then(() =>
       activityListEl?.scrollIntoView({ behavior: "smooth", block: "start" }),
     );
@@ -1064,7 +1156,8 @@
       }
     }
     selectedMonth = month;
-    chooseFlow("all");
+    // 換月保留收支篩選；分類只屬於原月份，連同它帶入的收支一起清除。
+    chooseFlow(selectedCategory ? "all" : flow);
   }
   function retryActivityData() {
     if (searching && searchResults.isError) void searchResults.refetch();
@@ -1284,19 +1377,47 @@
   </div>
 {/snippet}
 
-{#snippet sources()}
-  <TabsList
-    aria-label="活動來源"
-    class={`grid h-auto w-full md:w-[22rem] ${hasManualItems ? "grid-cols-5" : "grid-cols-4"}`}
-    >{#each [{ key: "all", label: "全部" }, { key: "bank", label: "銀行" }, { key: "card", label: "信用卡" }, { key: "invoice", label: "發票" }, ...(hasManualItems ? [{ key: "manual", label: "手動" }] : [])] as filter (filter.key)}<TabsTrigger
-        class="min-h-9 min-w-0 px-1 text-caption md:text-sm"
-        active={source === filter.key}
-        onclick={() => {
-          source = filter.key as ActivitySourceFilter;
-          switchActivityView("list");
-        }}>{filter.label}</TabsTrigger
-      >{/each}</TabsList
-  >
+{#snippet listFilters()}
+  <div class="flex items-center justify-between gap-3 pb-2">
+    <div
+      role="group"
+      aria-label="收支篩選"
+      class="grid h-11 min-w-0 flex-1 grid-cols-3 rounded-md bg-muted p-1 text-muted-foreground md:max-w-64"
+    >
+      {#each [{ key: "all", label: "全部" }, { key: "expense", label: "支出" }, { key: "income", label: "收入" }] as const as option (option.key)}
+        {@const active = flow === option.key && !reviewList}
+        <button
+          type="button"
+          aria-pressed={active}
+          class={`rounded-sm px-2 text-sm font-medium transition focus-visible:outline-2 focus-visible:outline-steel ${active ? "bg-background text-foreground shadow-xs" : "hover:text-foreground"}`}
+          onclick={() => {
+            chooseFlow(option.key);
+            switchActivityView("list");
+          }}>{option.label}</button
+        >
+      {/each}
+    </div>
+    <div class="flex shrink-0 items-center gap-2 text-caption text-subtle">
+      <span aria-hidden="true">顯示不計入</span>
+      <Switch
+        aria-label="顯示不計入收支的活動"
+        bind:checked={() => showExcluded, setShowExcluded}
+      />
+    </div>
+  </div>
+{/snippet}
+
+{#snippet dateHeading(dateKey: string, count: number)}
+  {@const [date, weekday] = formatActivityDateGroup(dateKey).split("・")}
+  <div class="flex items-center justify-between pb-2 text-caption">
+    <h3>
+      <span class="font-semibold"
+        >{searching ? `${dateKey.slice(0, 4)} 年 ` : ""}{date}</span
+      >
+      {#if weekday}<span class="text-subtle">{weekday}</span>{/if}
+    </h3>
+    <span class="text-subtle">{count} 筆</span>
+  </div>
 {/snippet}
 
 <div class="grid min-w-0 max-w-full grid-cols-1 gap-3 pt-3 md:gap-5 md:pt-2">
@@ -1318,7 +1439,9 @@
         <Input
           type="search"
           aria-label="搜尋所有活動"
-          placeholder="搜尋交易、商家或發票品項"
+          placeholder={isDesktop.current
+            ? "搜尋交易、商家或發票品項"
+            : "搜尋商家或品項"}
           class="h-12 pl-10 pr-12 [&::-webkit-search-cancel-button]:appearance-none"
           value={search}
           oninput={changeSearch}
@@ -1334,7 +1457,11 @@
       </div>
     </form>
     <ActivityAmountFilter {minAmount} {maxAmount} apply={submitSearch} />
-    <Button form="activity-search" type="submit" class="h-12">搜尋</Button>
+    <Button
+      form="activity-search"
+      type="submit"
+      class={search.trim() ? "h-12" : "hidden h-12 md:inline-flex"}>搜尋</Button
+    >
   </div>
   {#if searching}
     <section class="grid min-w-0 gap-3" aria-label="活動搜尋">
@@ -1456,48 +1583,83 @@
           </p>
         </div>
       </div>
-      {#if !activitySummaryIncomplete && excludedMonthlyCount > 0}<div
-          class="mt-4 flex min-w-0 items-center justify-between gap-3 border-t border-ink/8 pt-3"
+      {#if (!activitySummaryIncomplete && unmatchedInvoices.length > 0) || (!monthlyLoading && excludedMonthlyCount > 0)}<div
+          class="mt-4 grid gap-1 border-t border-ink/8 pt-3 text-caption text-subtle"
         >
-          <p class="min-w-0 text-caption text-subtle">
-            另有 {excludedMonthlyCount} 筆不計入收支<span
-              class="hidden md:inline">（如互轉、繳卡費、證券交割）</span
+          {#if !activitySummaryIncomplete && unmatchedInvoices.length > 0}<div
+              class="flex min-w-0 items-center justify-between gap-3"
             >
-          </p>
-          <button
-            class="min-h-8 shrink-0 px-2 text-caption font-semibold text-steel"
-            aria-pressed={excludedOnly}
-            onclick={showExcludedActivities}>查看</button
-          >
+              <p class="min-w-0">
+                支出含 {unmatchedInvoices.length} 筆未配對發票，共 {formatCurrency(
+                  activityFlowTotalTwd(
+                    unmatchedInvoices,
+                    "expense",
+                    rateValues,
+                  ),
+                )}
+              </p>
+              <button
+                class="min-h-8 shrink-0 px-2 font-semibold text-steel"
+                aria-label="查看未配對發票"
+                aria-pressed={reviewList === "unmatchedInvoices"}
+                onclick={() => showReviewList("unmatchedInvoices")}>查看</button
+              >
+            </div>{/if}
+          {#if excludedMonthlyCount > 0}<div
+              class="flex min-w-0 items-center justify-between gap-3"
+            >
+              <p class="min-w-0">
+                另有 {excludedMonthlyCount} 筆不計入收支<span
+                  class="hidden md:inline">（如互轉、繳卡費、證券交割）</span
+                >
+              </p>
+              <button
+                class="min-h-8 shrink-0 px-2 font-semibold text-steel"
+                aria-label="查看不計入收支的活動"
+                aria-pressed={reviewList === "excluded"}
+                onclick={() => showReviewList("excluded")}>查看</button
+              >
+            </div>{/if}
         </div>{/if}
     </section>
 
     <div
-      class="sticky top-[calc(4.5rem+1px+env(safe-area-inset-top))] z-15 grid gap-2 bg-paper md:top-[calc(5.75rem+1px+env(safe-area-inset-top))] md:flex md:items-center md:justify-between md:border-b md:border-ink/10 md:py-2 xl:top-0"
+      class="sticky top-[calc(4.5rem+1px+env(safe-area-inset-top))] z-15 grid gap-2 bg-paper md:top-[calc(5.75rem+1px+env(safe-area-inset-top))] xl:top-0"
     >
-      <TabsList
-        aria-label="活動檢視"
-        class="grid h-11 w-full grid-cols-2 rounded-none border-b border-ink/10 bg-paper p-0 md:w-52 md:border-0"
-      >
-        <TabsTrigger
-          active={activityView === "list"}
-          class="h-11 rounded-none bg-transparent shadow-none aria-selected:border-b-2 aria-selected:border-steel aria-selected:font-semibold aria-selected:text-steel"
-          onclick={() => switchActivityView("list")}>明細</TabsTrigger
+      <div class="flex h-11 justify-between border-b border-ink/10">
+        <TabsList
+          aria-label="活動檢視"
+          class="grid h-11 grid-cols-[5.5rem_5.5rem] rounded-none bg-transparent p-0 md:grid-cols-[6.5rem_6.5rem]"
         >
-        <TabsTrigger
-          active={activityView === "analysis"}
-          class="h-11 rounded-none bg-transparent shadow-none aria-selected:border-b-2 aria-selected:border-steel aria-selected:font-semibold aria-selected:text-steel"
-          onclick={() => switchActivityView("analysis")}>分析</TabsTrigger
+          <TabsTrigger
+            active={activityView === "list"}
+            class="h-11 rounded-none bg-transparent shadow-none aria-selected:border-b-2 aria-selected:border-steel aria-selected:font-semibold aria-selected:text-steel"
+            onclick={() => switchActivityView("list")}>明細</TabsTrigger
+          >
+          <TabsTrigger
+            active={activityView === "analysis"}
+            class="h-11 rounded-none bg-transparent shadow-none aria-selected:border-b-2 aria-selected:border-steel aria-selected:font-semibold aria-selected:text-steel"
+            onclick={() => switchActivityView("analysis")}>分析</TabsTrigger
+          >
+        </TabsList>
+        <!-- 定期支出不分月份且另開子頁，因此是連結而非第三個檢視分頁。 -->
+        <button
+          type="button"
+          class="inline-flex h-11 items-center gap-1.5 text-sm font-semibold text-steel hover:underline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-steel"
+          onclick={openRecurring}
+          ><Repeat2 class="size-4" />定期支出<ChevronRight
+            class="size-4"
+          /></button
         >
-      </TabsList>
-      {#if activityView === "list"}{@render sources()}{/if}
+      </div>
+      {#if activityView === "list"}{@render listFilters()}{/if}
     </div>
   {/if}
   {#if monthlyLoading}
     <EmptyState title="載入活動中" body="正在整理銀行、投資與發票資料。" />
   {:else}
     <section
-      class="min-w-0 max-w-full scroll-mt-[calc(11rem+env(safe-area-inset-top))] overflow-hidden xl:scroll-mt-16"
+      class="min-w-0 max-w-full scroll-mt-[calc(11.5rem+env(safe-area-inset-top))] overflow-hidden md:scroll-mt-[calc(13rem+env(safe-area-inset-top))] xl:scroll-mt-28"
       hidden={!searching && activityView === "analysis"}
       aria-label="活動列表"
       bind:this={activityListEl}
@@ -1523,18 +1685,12 @@
         </div>
         {#if searching}
           <h2 class="text-base font-semibold">已載入 {filtered.length} 筆</h2>
-        {:else if excludedOnly}
-          <h2 class="font-semibold">{selectedMonthLabel} · 不計入</h2>
-        {:else if flow !== "all" && !selectedCategory}
-          <div class="flex items-center justify-between">
-            <h2 class="font-semibold">
-              {selectedMonthLabel} · {flow === "income" ? "收入" : "支出"}
-            </h2>
-            <button
-              class="min-h-9 px-2 text-sm font-semibold text-steel"
-              onclick={clearCategoryFilter}>清除篩選</button
-            >
-          </div>
+        {:else if reviewList}
+          <h2 class="font-semibold">
+            {selectedMonthLabel} · {reviewList === "excluded"
+              ? "不計入"
+              : "未配對發票"}
+          </h2>
         {/if}
         {#if selectedCategory}<div
             class="flex items-center justify-between border-y border-ink/8 py-2 text-sm"
@@ -1549,12 +1705,16 @@
               onclick={clearCategoryFilter}>清除分類</button
             >
           </div>{/if}
-        {#if excludedOnly}<div
+        {#if reviewList}<div
             class="flex items-center justify-between border-y border-ink/8 py-2 text-sm"
           >
-            <span>只顯示不計入收支的活動</span><button
+            <span
+              >{reviewList === "excluded"
+                ? "只顯示不計入收支的活動"
+                : "只顯示計入支出的未配對發票"}</span
+            ><button
               class="min-h-8 px-2 text-caption font-semibold text-steel"
-              onclick={() => (excludedOnly = false)}>清除</button
+              onclick={() => (reviewList = null)}>清除</button
             >
           </div>{/if}
         {#if calculationMutation.isError}<p
@@ -1577,168 +1737,29 @@
                       ? "部分資料目前無法顯示，請重試後再查看。"
                       : "沒有符合條件的活動。"}
               </p>{:else}
-              {#each filteredGroups as group (group.dateKey)}<div
-                  class="flex items-center justify-between border-t border-ink/8 py-2.5 text-caption"
-                >
-                  <span class="font-medium text-subtle"
-                    >{searching
-                      ? `${group.dateKey.slice(0, 4)} 年 `
-                      : ""}{formatActivityDateGroup(group.dateKey)}</span
-                  ><span class="text-subtle">{group.items.length} 筆</span>
-                </div>
-                <div class="divide-y divide-ink/8">
-                  {#each group.items as item (item.source + "-" + item.id)}{@const amount =
-                      activityDisplayAmount(item)}{@const time =
-                      formatActivityTime(item)}
-                    <button
-                      aria-label={item.matchedInvoiceLines?.length
-                        ? undefined
-                        : `查看 ${item.title} 活動詳情`}
-                      class={`grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 py-3.5 text-left transition hover:bg-ink/3 ${item.excludedFromCalculation ? "bg-ink/[0.025]" : ""}`}
-                      onclick={() => openDetail(item)}
-                    >
-                      {#if item.matchedInvoiceLines?.length}
-                        {@render invoiceLineMatches(item)}
-                      {/if}
-                      <div class="min-w-0">
-                        <p
-                          class={item.matchedInvoiceLines?.length
-                            ? "truncate text-caption text-subtle"
-                            : "truncate text-sm font-semibold"}
-                        >
-                          <SearchHighlight
-                            text={item.title}
-                            query={submittedSearch}
-                          />
-                        </p>
-                        {#if searching && item.searchText
-                            ?.toLowerCase()
-                            .includes(submittedSearch.toLowerCase()) && !item.title
-                            .toLowerCase()
-                            .includes(submittedSearch.toLowerCase())}
-                          <p class="mt-1 truncate text-caption text-subtle">
-                            <SearchHighlight
-                              text={item.searchText}
-                              query={submittedSearch}
-                            />
-                          </p>
+              {#each filteredGroups as group (group.dateKey)}<div class="pb-7">
+                  {@render dateHeading(group.dateKey, group.items.length)}
+                  <div class="divide-y divide-ink/8 border-t border-ink/20">
+                    {#each group.items as item (item.source + "-" + item.id)}{@const amount =
+                        activityDisplayAmount(item)}{@const time =
+                        formatActivityTime(item)}{@const account =
+                        splitAccountName(item.accountName ?? "")}
+                      <button
+                        aria-label={item.matchedInvoiceLines?.length
+                          ? undefined
+                          : `查看 ${item.title} 活動詳情`}
+                        class={`grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 py-3.5 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-steel transition hover:bg-ink/3 ${item.excludedFromCalculation ? "bg-ink/[0.025]" : ""}`}
+                        onclick={() => openDetail(item)}
+                      >
+                        {#if item.matchedInvoiceLines?.length}
+                          {@render invoiceLineMatches(item)}
                         {/if}
-                        {#if item.note}<p
-                            class="mt-1 flex min-w-0 items-center gap-1 text-caption text-subtle"
-                          >
-                            <StickyNote
-                              aria-label="備註"
-                              class="size-3.5 shrink-0"
-                            /><span class="truncate"
-                              ><SearchHighlight
-                                text={item.note}
-                                query={submittedSearch}
-                              /></span
-                            >
-                          </p>{/if}
-                        {#if time || item.category}<div
-                            class="mt-1 flex items-center gap-2 text-xs font-medium tabular-nums text-subtle"
-                          >
-                            {#if time}<span class="shrink-0">{time}</span>{/if}
-                            {#if item.category}<CategoryBadge
-                                label={item.category}
-                                categoryId={item.categoryId}
-                                ai={item.classificationSource === "ai"}
-                                class="py-0 pr-2 font-medium"
-                              />{/if}
-                          </div>{/if}
-                        <p class="mt-1 truncate text-xs text-subtle">
-                          <span class="font-medium"
-                            >{item.institutionName ?? sourceLabel(item)}</span
-                          >{item.accountName ? ` · ${item.accountName}` : ""}
-                        </p>
-                      </div>
-                      <div class="flex shrink-0 items-center gap-1.5">
-                        <div class="max-w-[40vw] text-right">
+                        <div class="min-w-0">
                           <p
                             class={item.matchedInvoiceLines?.length
-                              ? "flex flex-wrap justify-end gap-x-1 text-caption text-subtle tabular-nums"
-                              : `truncate text-sm font-semibold tabular-nums ${item.excludedFromCalculation ? "text-subtle line-through" : (amount ?? 0) < 0 ? "text-coral" : item.source !== "invoice" ? "text-moss" : ""}`}
+                              ? "truncate text-caption text-subtle"
+                              : "truncate text-sm font-semibold"}
                           >
-                            {#if item.matchedInvoiceLines?.length}<span
-                                >活動總額</span
-                              >{/if}
-                            <ActivityAmount
-                              {item}
-                              rates={rateValues}
-                              exchangeRates={rates.data}
-                            />
-                          </p>
-                          <p class="mt-1 text-xs text-subtle">
-                            {activityStatusLabel(item)}
-                          </p>
-                        </div>
-                        <ChevronRight class="size-4 text-subtle" />
-                      </div>
-                    </button>{/each}
-                </div>{/each}{/if}
-          </div>
-        {:else}
-          <div class="@container overflow-x-auto">
-            {#if filteredGroups.length === 0}<p
-                class="p-8 text-center text-sm text-subtle"
-              >
-                {searching && invalidSearchDates
-                  ? "請調整搜尋日期。"
-                  : fillingSearchBatch
-                    ? "搜尋活動中…"
-                    : activityDataStatus.hasFailure
-                      ? "部分資料目前無法顯示，請重試後再查看。"
-                      : "沒有符合條件的活動。"}
-              </p>{:else}<table class="w-full table-fixed text-left text-sm">
-                <colgroup
-                  ><col /><col class="w-[min(27cqw,14rem)]" /><col
-                    class="w-[min(18cqw,9rem)]"
-                  /><col class="w-44" /></colgroup
-                >
-                <thead
-                  class="border-b border-ink/8 text-caption font-semibold text-subtle"
-                  ><tr
-                    ><th class="py-2.5 pr-4">商家／說明</th><th
-                      class="px-4 py-2.5">銀行／帳戶</th
-                    ><th class="px-4 py-2.5">分類</th><th
-                      class="py-2.5 pl-4 text-right">金額</th
-                    ></tr
-                  ></thead
-                >
-              </table>
-              {#each filteredGroups as group (group.dateKey)}<div
-                  class="flex items-center justify-between border-t border-ink/8 py-2.5 text-caption"
-                >
-                  <span class="font-medium text-subtle"
-                    >{searching
-                      ? `${group.dateKey.slice(0, 4)} 年 `
-                      : ""}{formatActivityDateGroup(group.dateKey)}</span
-                  ><span class="text-subtle">{group.items.length} 筆</span>
-                </div>
-                <table class="w-full table-fixed text-left text-sm">
-                  <colgroup
-                    ><col /><col class="w-[min(27cqw,14rem)]" /><col
-                      class="w-[min(18cqw,9rem)]"
-                    /><col class="w-44" /></colgroup
-                  >
-                  <tbody class="divide-y divide-ink/8"
-                    >{#each group.items as item (item.source + "-" + item.id)}{@const amount =
-                        activityDisplayAmount(item)}{@const time =
-                        formatActivityTime(item)}<tr
-                        aria-label={`查看 ${item.title} 活動詳情`}
-                        class={`cursor-pointer transition hover:bg-ink/3 focus-visible:outline-2 focus-visible:outline-steel ${item.excludedFromCalculation ? "bg-ink/[0.025]" : ""}`}
-                        onclick={() => openDetail(item)}
-                        onkeydown={(event) => {
-                          if (event.key === "Enter" || event.key === " ") {
-                            event.preventDefault();
-                            openDetail(item);
-                          }
-                        }}
-                        role="button"
-                        tabindex="0"
-                        ><td class="min-w-0 py-3.5 pr-4"
-                          ><p class="truncate font-semibold">
                             <SearchHighlight
                               text={item.title}
                               query={submittedSearch}
@@ -1769,55 +1790,203 @@
                                 /></span
                               >
                             </p>{/if}
-                          {#if time}<p
-                              class="mt-1 text-caption font-medium tabular-nums text-subtle"
-                            >
-                              {time}
-                            </p>{/if}
-                          {#if item.transactionId && item.invoiceId && itemMappingDifference(item) > 0}<Badge
-                              variant="secondary"
-                              class="mt-1 bg-amber-50 text-amber-800"
-                              >差額 {formatCurrency(
-                                itemMappingDifference(item),
-                              )}</Badge
-                            >{/if}</td
-                        ><td class="px-4 py-3.5"
-                          ><p class="truncate font-medium text-subtle">
-                            {item.institutionName ?? sourceLabel(item)}
-                          </p>
-                          {#if item.accountName}<p
-                              class="mt-1 truncate text-caption text-subtle"
-                            >
-                              {item.accountName}
-                            </p>{/if}</td
-                        ><td class="px-4 py-3.5"
-                          ><CategoryBadge
-                            label={item.category}
-                            categoryId={item.categoryId}
-                            ai={item.classificationSource === "ai"}
-                          /></td
-                        ><td class="py-3.5 pl-4"
-                          ><div class="flex items-center justify-end gap-2">
-                            <div class="min-w-0 text-right">
-                              <p
-                                class={`truncate whitespace-nowrap font-semibold tabular-nums ${item.excludedFromCalculation ? "text-subtle line-through" : (amount ?? 0) < 0 ? "text-coral" : item.source !== "invoice" ? "text-moss" : ""}`}
+                          <div
+                            class="mt-1 flex min-w-0 items-center gap-2 text-xs font-medium tabular-nums text-subtle"
+                          >
+                            {#if time}<span class="shrink-0 font-normal"
+                                >{time}</span
+                              >{/if}
+                            {#if item.category}<CategoryBadge
+                                plain
+                                label={item.category}
+                                categoryId={item.categoryId}
+                                ai={item.classificationSource === "ai"}
+                                class="shrink-0"
+                              />{/if}
+                            <span class="flex min-w-0 gap-1 font-normal">
+                              <span class="truncate"
+                                >{item.institutionName ??
+                                  sourceLabel(item)}{item.accountName &&
+                                !account.suffix
+                                  ? ` · ${item.accountName}`
+                                  : ""}</span
                               >
-                                <ActivityAmount
-                                  {item}
-                                  rates={rateValues}
-                                  exchangeRates={rates.data}
+                              {#if account.suffix}<span class="shrink-0"
+                                  >· {account.suffix}</span
+                                >{/if}
+                            </span>
+                          </div>
+                        </div>
+                        <div class="flex shrink-0 items-center gap-1.5">
+                          <div class="max-w-[40vw] text-right">
+                            <p
+                              class={item.matchedInvoiceLines?.length
+                                ? "flex flex-wrap justify-end gap-x-1 text-caption text-subtle tabular-nums"
+                                : `truncate text-sm font-semibold tabular-nums ${item.excludedFromCalculation ? "text-subtle line-through" : (amount ?? 0) < 0 ? "text-coral" : item.source !== "invoice" ? "text-moss" : ""}`}
+                            >
+                              {#if item.matchedInvoiceLines?.length}<span
+                                  >活動總額</span
+                                >{/if}
+                              <ActivityAmount
+                                {item}
+                                rates={rateValues}
+                                exchangeRates={rates.data}
+                              />
+                            </p>
+                            {#if notableStatus(item)}<p
+                                class={`mt-1 text-xs ${statusTone(item)}`}
+                              >
+                                {notableStatus(item)}
+                              </p>{/if}
+                          </div>
+                          <ChevronRight class="size-4 text-subtle" />
+                        </div>
+                      </button>{/each}
+                  </div>
+                </div>{/each}{/if}
+          </div>
+        {:else}
+          <div class="@container overflow-x-auto">
+            {#if filteredGroups.length === 0}<p
+                class="p-8 text-center text-sm text-subtle"
+              >
+                {searching && invalidSearchDates
+                  ? "請調整搜尋日期。"
+                  : fillingSearchBatch
+                    ? "搜尋活動中…"
+                    : activityDataStatus.hasFailure
+                      ? "部分資料目前無法顯示，請重試後再查看。"
+                      : "沒有符合條件的活動。"}
+              </p>{:else}
+              {#each filteredGroups as group (group.dateKey)}<div class="pb-7">
+                  {@render dateHeading(group.dateKey, group.items.length)}
+                  <div class="border-t border-ink/20">
+                    <table class="w-full table-fixed text-left text-sm">
+                      <colgroup
+                        ><col class="w-14" /><col /><col
+                          class="w-[min(18cqw,9.5rem)]"
+                        /><col class="w-[26cqw] @4xl:w-[30cqw]" /><col
+                          class="w-40 @4xl:w-56"
+                        /></colgroup
+                      >
+                      <tbody class="divide-y divide-ink/8"
+                        >{#each group.items as item (item.source + "-" + item.id)}{@const amount =
+                            activityDisplayAmount(item)}{@const time =
+                            formatActivityTime(item)}<tr
+                            aria-label={`查看 ${item.title} 活動詳情`}
+                            class={`cursor-pointer transition hover:bg-ink/3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-steel ${item.excludedFromCalculation ? "bg-ink/[0.025]" : ""}`}
+                            onclick={() => openDetail(item)}
+                            onkeydown={(event) => {
+                              if (event.key === "Enter" || event.key === " ") {
+                                event.preventDefault();
+                                openDetail(item);
+                              }
+                            }}
+                            role="button"
+                            tabindex="0"
+                            ><td
+                              class="py-3.5 text-caption tabular-nums text-subtle"
+                              >{time ?? ""}</td
+                            ><td class="min-w-0 py-3.5 pr-4"
+                              ><p
+                                class="truncate font-semibold"
+                                title={item.title}
+                              >
+                                <SearchHighlight
+                                  text={item.title}
+                                  query={submittedSearch}
                                 />
                               </p>
-                              <p class="mt-1 text-caption text-subtle">
-                                {activityStatusLabel(item)}
-                              </p>
-                            </div>
-                            <ChevronRight class="size-4 shrink-0 text-subtle" />
-                          </div></td
-                        ></tr
-                      >{/each}</tbody
-                  >
-                </table>{/each}{/if}
+                              {#if item.note}<p
+                                  class="mt-0.5 flex min-w-0 items-center gap-1 text-caption text-subtle"
+                                >
+                                  <StickyNote
+                                    aria-label="備註"
+                                    class="size-3.5 shrink-0"
+                                  /><span class="truncate"
+                                    ><SearchHighlight
+                                      text={item.note}
+                                      query={submittedSearch}
+                                    /></span
+                                  >
+                                </p>{/if}
+                              {#if searching && item.searchText
+                                  ?.toLowerCase()
+                                  .includes(submittedSearch.toLowerCase()) && !item.title
+                                  .toLowerCase()
+                                  .includes(submittedSearch.toLowerCase())}
+                                <p
+                                  class="mt-1 truncate text-caption text-subtle"
+                                >
+                                  <SearchHighlight
+                                    text={item.searchText}
+                                    query={submittedSearch}
+                                  />
+                                </p>
+                              {/if}
+                              {#if item.transactionId && item.invoiceId && itemMappingDifference(item) > 0}<Badge
+                                  variant="secondary"
+                                  class="mt-1 bg-amber-50 text-amber-800"
+                                  >差額 {formatCurrency(
+                                    itemMappingDifference(item),
+                                  )}</Badge
+                                >{/if}</td
+                            ><td class="px-4 py-3.5"
+                              ><CategoryBadge
+                                plain
+                                label={item.category}
+                                categoryId={item.categoryId}
+                                ai={item.classificationSource === "ai"}
+                                class="flex text-caption"
+                              /></td
+                            ><td class="px-4 py-3.5"
+                              ><div
+                                class="min-w-0"
+                                title={[item.institutionName, item.accountName]
+                                  .filter(Boolean)
+                                  .join(" · ")}
+                              >
+                                <p class="truncate">
+                                  {item.institutionName ?? sourceLabel(item)}
+                                </p>
+                                {#if item.accountName}{@const account =
+                                    splitAccountName(item.accountName)}
+                                  <p
+                                    class="mt-0.5 flex min-w-0 gap-1.5 text-caption text-subtle"
+                                  >
+                                    {#if account.name}<span class="truncate"
+                                        >{account.name}</span
+                                      >{/if}{#if account.suffix}<span
+                                        class="shrink-0 tabular-nums"
+                                        >{account.suffix}</span
+                                      >{/if}
+                                  </p>{/if}
+                              </div></td
+                            ><td class="py-3.5 pl-4"
+                              ><div class="flex items-center justify-end gap-2">
+                                <div class="min-w-0 text-right">
+                                  <p
+                                    class={`whitespace-nowrap font-semibold tabular-nums ${item.excludedFromCalculation ? "text-subtle line-through" : (amount ?? 0) < 0 ? "text-coral" : item.source !== "invoice" ? "text-moss" : ""}`}
+                                  >
+                                    <ActivityAmount
+                                      {item}
+                                      rates={rateValues}
+                                      exchangeRates={rates.data}
+                                      status={notableStatus(item) ?? null}
+                                      statusClass={statusTone(item)}
+                                    />
+                                  </p>
+                                </div>
+                                <ChevronRight
+                                  class="size-4 shrink-0 text-subtle"
+                                />
+                              </div></td
+                            ></tr
+                          >{/each}</tbody
+                      >
+                    </table>
+                  </div>
+                </div>{/each}{/if}
           </div>
         {/if}
       </div>
@@ -1915,7 +2084,9 @@
           aria-labelledby="activity-detail-title"
           aria-modal="true"
           data-detail-panel
-          class="relative flex h-full w-full flex-col overflow-hidden bg-card shadow-[-12px_0_32px_rgba(31,41,51,0.16)] md:max-w-[32rem] md:shadow-2xl"
+          tabindex="-1"
+          use:focusDetail
+          class="relative flex outline-none h-full w-full flex-col overflow-hidden bg-card shadow-[-12px_0_32px_rgba(31,41,51,0.16)] md:max-w-[32rem] md:shadow-2xl"
           role="dialog"
         >
           <header

@@ -201,6 +201,19 @@
   function toggleMobile(key: string) {
     expandedKey = mobileExpandedKey === key ? null : key;
   }
+
+  function institutionCounts(
+    group: (typeof summary.institutionGroups)[number],
+  ) {
+    return [
+      [group.depositAccountCount, "帳戶"],
+      [group.loans.length, "貸款"],
+      [group.cardAccountCount, "信用卡"],
+    ]
+      .filter(([count]) => count)
+      .map(([count, label]) => `${count} ${label}`)
+      .join(" · ");
+  }
 </script>
 
 {#if loading}
@@ -306,9 +319,7 @@
                       {group.institution}
                     </strong>
                     <small class="mt-1 block truncate text-caption text-subtle">
-                      {group.depositAccountCount} 帳戶 · {group.loans.length} 貸款
-                      · {group.cardAccountCount}
-                      信用卡帳戶{group.foreignCurrencies.length
+                      {institutionCounts(group)}{group.foreignCurrencies.length
                         ? ` · 含 ${group.foreignCurrencies.join("、")}`
                         : ""}
                     </small>
@@ -325,7 +336,7 @@
                       {#if group.cards.length && group.loans.length}
                         {group.hasUnknownCardBalance
                           ? "信用卡資料不完整"
-                          : `${group.debtTotalTwd < 0 ? "溢繳" : "卡債"} ${formatCurrency(-group.debtTotalTwd)}`}
+                          : `${group.debtTotalTwd < 0 ? "溢繳" : "卡債"} ${formatCurrency(Math.abs(group.debtTotalTwd))}`}
                         · {group.hasUnknownLoanBalance
                           ? "貸款資料不完整"
                           : `貸款 ${formatCurrency(group.loanDebtTotalTwd)}`}
@@ -336,9 +347,7 @@
                       {:else if group.cards.length}
                         {group.hasUnknownCardBalance
                           ? "信用卡資料不完整"
-                          : `${group.debtTotalTwd < 0 ? "溢繳" : "卡債"} ${formatCurrency(-group.debtTotalTwd)}`}
-                      {:else}
-                        無負債帳戶
+                          : `${group.debtTotalTwd < 0 ? "溢繳" : "卡債"} ${formatCurrency(Math.abs(group.debtTotalTwd))}`}
                       {/if}
                     </small>
                   </span>
@@ -487,9 +496,7 @@
                     {group.institution}
                   </strong>
                   <small class="mt-1 block truncate text-caption text-subtle">
-                    {group.depositAccountCount} 帳戶 · {group.loans.length} 貸款 ·
-                    {group.cardAccountCount}
-                    信用卡帳戶{group.foreignCurrencies.length
+                    {institutionCounts(group)}{group.foreignCurrencies.length
                       ? ` · 含 ${group.foreignCurrencies.join("、")}`
                       : ""}
                   </small>
@@ -506,7 +513,7 @@
                     {#if group.cards.length && group.loans.length}
                       {group.hasUnknownCardBalance
                         ? "信用卡資料不完整"
-                        : `${group.debtTotalTwd < 0 ? "溢繳" : "卡債"} ${formatCurrency(-group.debtTotalTwd)}`}
+                        : `${group.debtTotalTwd < 0 ? "溢繳" : "卡債"} ${formatCurrency(Math.abs(group.debtTotalTwd))}`}
                       · {group.hasUnknownLoanBalance
                         ? "貸款資料不完整"
                         : `貸款 ${formatCurrency(group.loanDebtTotalTwd)}`}
@@ -517,9 +524,7 @@
                     {:else if group.cards.length}
                       {group.hasUnknownCardBalance
                         ? "信用卡資料不完整"
-                        : `${group.debtTotalTwd < 0 ? "溢繳" : "卡債"} ${formatCurrency(-group.debtTotalTwd)}`}
-                    {:else}
-                      無負債帳戶
+                        : `${group.debtTotalTwd < 0 ? "溢繳" : "卡債"} ${formatCurrency(Math.abs(group.debtTotalTwd))}`}
                     {/if}
                   </small>
                 </span>
