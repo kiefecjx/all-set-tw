@@ -20,6 +20,9 @@ const TW_DEPOSIT_SEARCH_PATH =
   "mib-ctw-portal/ctw01/ctw01002/search/queryTWTransactionDetail";
 const FR_DEPOSIT_SEARCH_PATH =
   "mib-ctw-portal/ctw01/ctw01002/search/queryFRTransactionDetail";
+const LOAN_INIT_PATH = "mib-ctw-portal/ctw03/ctw03002/home/init";
+const LOAN_INIT_DATA_PATH = "mib-ctw-portal/ctw03/ctw03002/home/initData";
+const LOAN_DETAIL_PATH = "mib-ctw-portal/ctw03/ctw03002/detail/initData";
 
 export interface EsunBrowserCookie {
   name: string;
@@ -54,6 +57,31 @@ export interface EsunDepositSnapshot {
   transactions: EsunDepositDetail[];
 }
 
+export interface EsunLoanRepayment {
+  txnDate?: string;
+  memo?: string;
+  txnAmount?: number;
+  principalAmount?: number;
+  interestAmount?: number;
+  remainAmount?: number;
+}
+
+export interface EsunLoanSnapshot {
+  loanAccount: string;
+  productName: string;
+  alias: string;
+  category: "personal" | "housing" | "other";
+  approvedAmount?: number;
+  annualRatePct?: number;
+  balance: number;
+  nextPaymentDate?: string;
+  nextPrincipalInterest?: number;
+  loanPeriod?: number;
+  contractPeriod?: number;
+  principalPaid?: number;
+  repayments: EsunLoanRepayment[];
+}
+
 export interface EsunSnapshot {
   hasCreditCard: boolean;
   cardOverview: unknown;
@@ -65,6 +93,9 @@ export interface EsunSnapshot {
   billPeriod: string | null;
   twDeposits: EsunDepositSnapshot[];
   frDeposits: EsunDepositSnapshot[];
+  loans?: EsunLoanSnapshot[];
+  /** 貸款接口失敗原因（resultCode/錯誤型別）；有值代表 loans 不可信、不得覆寫。 */
+  loansUnavailable?: string;
 }
 
 export interface EsunPortalApi {
@@ -237,6 +268,7 @@ export async function collectEsunSnapshot(
       billSummary: null,
       billPeriod: null,
       ...(await loadAllDeposits(api)),
+      ...(await loadLoansSpread(api)),
     };
   }
   const realtimeRead = await api.readRealtime();
@@ -275,6 +307,7 @@ export async function collectEsunSnapshot(
     billSummary,
     billPeriod,
     ...(await loadAllDeposits(api)),
+    ...(await loadLoansSpread(api)),
   };
 }
 
@@ -291,6 +324,138 @@ async function loadCreditCardholder(api: EsunPortalApi) {
       }),
     );
     return true;
+  }
+}
+
+interface LoanListItem {
+  productName?: string;
+  accountAlias?: string;
+  loanAccount?: string;
+  approvedAmount?: number | string;
+  interestRate?: number | string;
+  loanBalance?: number | string;
+  nextPaymentDate?: string;
+  nextPrincipalInterest?: number | string;
+}
+
+interface LoanInitBody {
+  personalLoanList?: LoanListItem[];
+  houseLoanList?: LoanListItem[];
+  revolvingLoanList?: LoanListItem[];
+  financialLoanList?: LoanListItem[];
+  smallBizLoanList?: LoanListItem[];
+  otherLoanList?: LoanListItem[];
+}
+
+interface LoanDetailBody {
+  loanPeriod?: number | string;
+  contractPeriod?: number | string;
+  principalPaid?: number | string;
+  currentPrincipal?: number | string;
+  detailListData?: Array<{
+    detailInfo?: Array<{
+      txnDate?: string;
+      memo?: string;
+      txnAmount?: number | string;
+      prinAmount?: number | string;
+      intAmount?: number | string;
+      remainAmount?: number | string;
+    }>;
+  }>;
+}
+
+/**
+ * 貸款管理（ctw03）：init 重置 txnFlowToken 鏈後 initData 取全部貸款清單，
+ * 再逐筆 detail/initData 補期數與還款明細。貸款是附加資料，失敗只略過，
+ * 不影響存款與信用卡同步；單筆 detail 失敗保留清單資料。
+ */
+async function loadLoansSpread(api: EsunPortalApi) {
+  const { loans, unavailable } = await loadLoans(api);
+  return { loans, loansUnavailable: unavailable };
+}
+
+async function loadLoans(
+  api: EsunPortalApi,
+): Promise<{ loans: EsunLoanSnapshot[]; unavailable?: string }> {
+  try {
+    assertPortalOk(await api.postPortal(LOAN_INIT_PATH, {}, true), "loan-init");
+    const raw = await api.postPortal(LOAN_INIT_DATA_PATH, {});
+    assertPortalOk(raw, "loan-init-data");
+    const body = portalData<LoanInitBody>(raw) ?? {};
+    const groups: Array<
+      [LoanListItem[] | undefined, EsunLoanSnapshot["category"]]
+    > = [
+      [body.personalLoanList, "personal"],
+      [body.houseLoanList, "housing"],
+      [body.revolvingLoanList, "other"],
+      [body.financialLoanList, "other"],
+      [body.smallBizLoanList, "other"],
+      [body.otherLoanList, "other"],
+    ];
+    const loans: EsunLoanSnapshot[] = [];
+    for (const [items, category] of groups) {
+      for (const item of items ?? []) {
+        const loanAccount = item.loanAccount?.trim() ?? "";
+        const balance = numberOrUndefined(item.loanBalance);
+        if (!loanAccount || balance === undefined) continue;
+        const loan: EsunLoanSnapshot = {
+          loanAccount,
+          productName: item.productName?.trim() || "玉山貸款",
+          alias: item.accountAlias?.trim() ?? "",
+          category,
+          approvedAmount: numberOrUndefined(item.approvedAmount),
+          annualRatePct: numberOrUndefined(item.interestRate),
+          balance: Math.abs(balance),
+          nextPaymentDate: parseFlexibleDate(item.nextPaymentDate),
+          nextPrincipalInterest: numberOrUndefined(item.nextPrincipalInterest),
+          repayments: [],
+        };
+        try {
+          const detailRaw = await api.postPortal(LOAN_DETAIL_PATH, {
+            loanAccount,
+          });
+          const detail = portalData<LoanDetailBody>(detailRaw);
+          if (detail) {
+            loan.loanPeriod = numberOrUndefined(detail.loanPeriod);
+            loan.contractPeriod = numberOrUndefined(detail.contractPeriod);
+            loan.principalPaid = numberOrUndefined(detail.principalPaid);
+            const current = numberOrUndefined(detail.currentPrincipal);
+            if (current !== undefined) loan.balance = Math.abs(current);
+            loan.repayments = (detail.detailListData ?? []).flatMap((group) =>
+              (group.detailInfo ?? []).map((row) => ({
+                txnDate: parseFlexibleDate(row.txnDate) ?? row.txnDate,
+                memo: row.memo,
+                txnAmount: numberOrUndefined(row.txnAmount),
+                principalAmount: numberOrUndefined(row.prinAmount),
+                interestAmount: numberOrUndefined(row.intAmount),
+                remainAmount: numberOrUndefined(row.remainAmount),
+              })),
+            );
+          }
+        } catch {
+          logEsunStep("loan-detail-unavailable");
+        }
+        loans.push(loan);
+      }
+    }
+    // 總額交叉驗證：清單加總與網銀 totalLoanBalance 不符代表解析錯位，整批不可信。
+    const total = numberOrUndefined(
+      (body as { totalLoanBalance?: number | string }).totalLoanBalance,
+    );
+    const sum = loans.reduce((acc, loan) => acc + loan.balance, 0);
+    if (total !== undefined && Math.abs(total - sum) > 1) {
+      console.log(
+        JSON.stringify({ event: "esun_loans_total_mismatch", total, sum }),
+      );
+      return { loans: [], unavailable: "total_mismatch" };
+    }
+    logEsunStep("loans-loaded");
+    return { loans };
+  } catch (error) {
+    const reason =
+      error instanceof Error ? error.message.slice(0, 120) : "UNKNOWN_ERROR";
+    console.log(JSON.stringify({ event: "esun_loans_unavailable", reason }));
+    return { loans: [], unavailable: reason };
   }
 }
 

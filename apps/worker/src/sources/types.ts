@@ -4,6 +4,7 @@ import type {
   BankTransaction,
   CreditCardBill,
   InvestmentTransaction,
+  LoanSnapshot,
   InvoiceLineItem,
   NetWorthHistoryPoint,
 } from "./financial-types";
@@ -24,4 +25,6 @@ export interface SyncResult<TResult> {
     Omit<InvestmentTransaction, "id" | "connectorId">
   >;
   netWorthHistory?: NetWorthHistoryPoint[];
+  loans?: LoanSnapshot[];
+  loansUnavailable?: string;
 }

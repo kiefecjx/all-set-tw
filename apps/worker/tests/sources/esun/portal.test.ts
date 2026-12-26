@@ -671,3 +671,99 @@ describe("E.SUN realtime transactions for every card", () => {
     expect(logs.join("\n")).not.toMatch(/1111|2222|fixture-|Merchant/);
   });
 });
+
+describe("E.SUN loans (ctw03)", () => {
+  it("loads personal loans with detail repayments, tolerating detail failure", async () => {
+    const base = depositApi(noTwdAccount, noForeignAccount);
+    const api: EsunPortalApi = {
+      ...base,
+      postPortal: async (path, body, resetFlow) => {
+        if (path.endsWith("ctw03002/home/initData"))
+          return {
+            resultCode: "0000",
+            resultBody: {
+              totalLoanBalance: "1826482",
+              personalLoanList: [
+                {
+                  productName: "信貸甲",
+                  accountAlias: "",
+                  loanAccount: "0598160212534",
+                  approvedAmount: "2070000",
+                  interestRate: "2.50",
+                  loanBalance: "1822942",
+                  nextPaymentDate: "2027/01/23",
+                  nextPrincipalInterest: "19513",
+                },
+                {
+                  productName: "信貸乙",
+                  loanAccount: "0598208247322",
+                  approvedAmount: "100000",
+                  interestRate: "2.20",
+                  loanBalance: "3540",
+                  nextPaymentDate: "2027/01/07",
+                  nextPrincipalInterest: "3546",
+                },
+              ],
+              houseLoanList: [],
+            },
+          };
+        if (path.endsWith("ctw03002/detail/initData")) {
+          if (body.loanAccount === "0598208247322")
+            throw new Error("detail unavailable");
+          return {
+            resultCode: "0000",
+            resultBody: {
+              loanPeriod: "17",
+              contractPeriod: "120",
+              principalPaid: "247058",
+              currentPrincipal: "1822942",
+              detailListData: [
+                {
+                  year: "2026",
+                  month: "12",
+                  detailInfo: [
+                    {
+                      txnDate: "2026/12/23",
+                      memo: "償還本息",
+                      txnAmount: "19513",
+                      prinAmount: "15700",
+                      intAmount: "3813",
+                      remainAmount: "1822942",
+                    },
+                  ],
+                },
+              ],
+            },
+          };
+        }
+        return base.postPortal(path, body, resetFlow);
+      },
+    };
+    const snapshot = await collectEsunSnapshot(api);
+    expect(snapshot.loans).toHaveLength(2);
+    expect(snapshot.loans?.[0]).toMatchObject({
+      loanAccount: "0598160212534",
+      balance: 1822942,
+      annualRatePct: 2.5,
+      nextPaymentDate: "2027-01-23",
+      nextPrincipalInterest: 19513,
+      loanPeriod: 17,
+      contractPeriod: 120,
+    });
+    expect(snapshot.loans?.[0]?.repayments).toEqual([
+      {
+        txnDate: "2026-12-23",
+        memo: "償還本息",
+        txnAmount: 19513,
+        principalAmount: 15700,
+        interestAmount: 3813,
+        remainAmount: 1822942,
+      },
+    ]);
+    expect(snapshot.loans?.[1]).toMatchObject({
+      loanAccount: "0598208247322",
+      balance: 3540,
+      repayments: [],
+    });
+  });
+});

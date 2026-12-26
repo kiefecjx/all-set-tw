@@ -172,6 +172,24 @@ export interface BankBalanceSnapshot {
   raw?: unknown;
 }
 
+/** 銀行貸款同步快照：餘額為正數未還本金，利率為年利率百分比。 */
+export interface LoanSnapshot {
+  loanAccount: string;
+  institutionName: string;
+  productName: string;
+  alias?: string;
+  category?: "personal" | "housing" | "other";
+  approvedAmount?: number;
+  annualRatePct?: number;
+  balance: number;
+  nextPaymentDate?: string;
+  nextPrincipalInterest?: number;
+  loanPeriod?: number;
+  contractPeriod?: number;
+  principalPaid?: number;
+  repayments?: Array<Record<string, unknown>>;
+}
+
 export interface BankTransaction {
   transferPeer?: { accountId: string; sourceId: string };
   id: string;

@@ -101,6 +101,12 @@ export function createEsunConnector(browser?: Fetcher) {
           ...deposits.bankTransactions,
         ],
         creditCardBills: creditCards.creditCardBills,
+        loansUnavailable: requiredSnapshot(client).loansUnavailable,
+        loans: (requiredSnapshot(client).loans ?? []).map((loan) => ({
+          ...loan,
+          institutionName: "玉山銀行",
+          repayments: loan.repayments.map((row) => ({ ...row })),
+        })),
         cursor: JSON.stringify({
           ...cursorState,
           sessionCookies: freshCookies,

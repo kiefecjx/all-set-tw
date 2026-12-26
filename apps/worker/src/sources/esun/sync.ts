@@ -30,6 +30,7 @@ import {
 } from "../../features/sync/connector-repository";
 import { reconcileEsunCreditAccountStatements } from "./repository";
 import { prepareEsunAuthorizationWrite } from "./authorizations";
+import { applySyncedLoans } from "../../features/loans/service";
 import {
   rebuildBankDepositHistory,
   dateFromIso,
@@ -115,6 +116,28 @@ export async function syncEsun(
     ],
     finalizeStatements,
   });
+
+  if (result.loans && result.loans.length > 0) {
+    const loanWrites = await applySyncedLoans(env.DB, result.loans);
+    console.log(
+      `[sync] ${connectorId}/${scope}: loans=${result.loans.length} loanWrites=${loanWrites}`,
+    );
+  }
+
+  if (result.loansUnavailable) {
+    // 盲點防護：貸款接口失敗不可靜默。存款/信用卡已寫入後讓本次同步失敗，
+    // 觸發既有失敗通知與佇列重試；重跑為冪等（沒變不寫）。
+    const existing = await env.DB.prepare(
+      `SELECT COUNT(*) AS n FROM loan_terms t
+       JOIN bank_accounts a ON a.id = t.account_id
+       WHERE a.institution_name = '玉山銀行' AND t.balance_source = 'esun_sync'`,
+    ).first<{ n: number }>();
+    if ((existing?.n ?? 0) > 0) {
+      throw new Error(
+        `E.SUN loan sync unavailable: ${result.loansUnavailable}`,
+      );
+    }
+  }
 
   if (bankBalanceSnapshots.length > 0) {
     await rebuildBankDepositHistory(env.DB, [dateFromIso(now)]);
