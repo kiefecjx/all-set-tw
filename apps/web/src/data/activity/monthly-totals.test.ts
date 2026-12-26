@@ -265,6 +265,32 @@ describe("calculateMonthlyActivityTotals", () => {
       expense: 0,
     });
   });
+
+  it("月度統計以消費日（authorizedAt）歸月，不以入帳日歸月", () => {
+    const bank: BankData = {
+      accounts: [],
+      transactions: [
+        // 6/30 消費、7/3 入帳：屬於 6 月，不計入 7 月。
+        transaction({
+          id: "cross-month-posted",
+          amount: -999,
+          authorizedAt: "2026-06-30T21:14:00+08:00",
+          postedDate: "2026-07-03",
+        }),
+        // 7/31 消費、尚未入帳（pending）：屬於 7 月。
+        transaction({
+          id: "cross-month-pending",
+          amount: -500,
+          authorizedAt: "2026-07-31T15:15:00+08:00",
+          postedDate: null,
+          status: "pending",
+        }),
+      ],
+    };
+    expect(
+      calculateMonthlyActivityTotals("2026-07-31", bank, [], [], {}),
+    ).toMatchObject({ income: 0, expense: 500 });
+  });
 });
 
 describe("todayStr", () => {

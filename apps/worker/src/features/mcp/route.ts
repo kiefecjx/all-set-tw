@@ -132,7 +132,7 @@ function createServer(db: D1Database, accessEmail: string | undefined) {
     "analyze_activity",
     {
       description:
-        "統計指定起訖日內的收入或支出（含頭尾，最多 12 個月份，資料多時按季分查）。預設只計入收支，支出為正、退款為負，台幣金額按目前匯率換算，缺匯率略過並列出。可依 month/category/account/source/merchant 分組排名，跨期排名須用 nextOffset 逐期取齊所有頁，以 account.key 辨識帳戶，加總後再排名。",
+        "統計指定起訖日內的收入或支出（含頭尾，最多 12 個月份，資料多時按季分查）。日期口徑為消費日（authorizedAt 優先、無授權日時用入帳日，台北時區），跨月刷卡計入消費月份、不計入入帳月份。預設只計入收支（卡費扣繳與自有帳戶轉帳配對後排除），支出為正、退款為負，台幣金額按目前匯率換算，缺匯率略過並列出。可依 month/category/account/source/merchant 分組排名，跨期排名須用 nextOffset 逐期取齊所有頁，以 account.key 辨識帳戶，加總後再排名。",
       inputSchema: analysisSchema,
       annotations: READ_ONLY,
     },
