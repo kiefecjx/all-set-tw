@@ -223,4 +223,48 @@ describe("回饋與捐款系統分類（隔離 D1）", () => {
       politicalDca: { categoryId: "donation", excluded: false },
     });
   });
+
+  it("金額與日期條件只命中每月15日6000行動網轉帳", async () => {
+    const now = "2026-12-26T00:00:00.000Z";
+    await db.batch([
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO classification_categories (id, label, sort_order, is_system, created_at, updated_at)
+         VALUES ('user:family-support', '孝親費', 99, 0, ?, ?)`,
+        )
+        .bind(now, now),
+      db
+        .prepare(
+          `INSERT INTO classification_rules (id, category_id, target_type, field, operator, pattern, priority, enabled, is_system, source, created_at, updated_at, amount_equals, day_of_month)
+         VALUES ('user:family-support-15th', 'user:family-support', 'bank_transaction', 'counterparty', 'equals', '行動網', 200, 1, 0, 'user', ?, ?, -6000, 15)`,
+        )
+        .bind(now, now),
+    ]);
+    const base = {
+      description: "轉帳提",
+      counterparty: "行動網",
+      sourceId: "ctbc",
+    };
+    const result = await classifyWithDb(db, [
+      { ...base, id: "hit", amount: -6000, effectiveDate: "2027-01-15" },
+      { ...base, id: "wrongDay", amount: -6000, effectiveDate: "2027-01-16" },
+      {
+        ...base,
+        id: "wrongAmount",
+        amount: -5000,
+        effectiveDate: "2027-01-15",
+      },
+      { ...base, id: "incoming", amount: 6000, effectiveDate: "2027-01-15" },
+      {
+        ...base,
+        id: "otherPeer",
+        counterparty: "台新銀",
+        amount: -6000,
+        effectiveDate: "2027-01-15",
+      },
+    ]);
+    expect(result.get("hit")?.categoryId).toBe("user:family-support");
+    for (const id of ["wrongDay", "wrongAmount", "incoming", "otherPeer"])
+      expect(result.get(id)?.categoryId).not.toBe("user:family-support");
+  });
 });

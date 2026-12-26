@@ -11,7 +11,7 @@
 - Tables：46
 - Explicit indexes：59
 - Other objects：33
-- Migrations：96
+- Migrations：97
 
 ## Tables
 
@@ -32,7 +32,7 @@
 | [`bank_transactions`](#bank_transactions) | 銀行帳戶、信用卡與其他存款型連接器同步回來的交易明細。 | 19 | 3 | 10 |
 | [`classification_categories`](#classification_categories) | 交易與發票使用的分類字典，包含系統預設分類與使用者分類。 | 6 | 0 | 1 |
 | [`classification_overrides`](#classification_overrides) | 使用者對單筆目標資料指定的分類覆寫。 | 6 | 1 | 1 |
-| [`classification_rules`](#classification_rules) | 以文字條件自動判斷交易或其他資料分類的規則。 | 14 | 1 | 2 |
+| [`classification_rules`](#classification_rules) | 以文字條件自動判斷交易或其他資料分類的規則。 | 16 | 1 | 2 |
 | [`connector_settings`](#connector_settings) | 每個外部金融資料連接器的認證設定、公開設定與同步游標。 | 7 | 0 | 0 |
 | [`credit_card_bills`](#credit_card_bills) | 信用卡依帳單週期整理的帳單主檔。 | 15 | 1 | 2 |
 | [`einvoice_sync_run_items`](#einvoice_sync_run_items) | 電子發票持久化同步中，每張發票的明細擷取工作與待寫入資料。 | 17 | 1 | 1 |
@@ -778,6 +778,8 @@ CREATE TABLE "classification_overrides" (
 | 12 | `created_at` | 規則建立的時間。 | TEXT | NO | — | — | — |
 | 13 | `updated_at` | 規則最後更新的時間。 | TEXT | NO | — | — | — |
 | 14 | `excluded_from_calculation` | 符合規則的交易是否預設排除於計算，0 表示納入、1 表示排除。 | INTEGER | NO | 0 | — | — |
+| 15 | `amount_equals` | 選填的精確金額條件（帶正負號）；NULL 表示不限制金額。 | INTEGER | YES | — | — | — |
+| 16 | `day_of_month` | 選填的每月日期條件（1–31）；NULL 表示不限制日期。 | INTEGER | YES | — | — | — |
 
 #### Foreign keys
 
@@ -810,7 +812,8 @@ CREATE TABLE "classification_rules" (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 , excluded_from_calculation INTEGER NOT NULL DEFAULT 0
-CHECK (excluded_from_calculation IN (0, 1)))
+CHECK (excluded_from_calculation IN (0, 1)), amount_equals INTEGER, day_of_month INTEGER
+  CHECK (day_of_month IS NULL OR day_of_month BETWEEN 1 AND 31))
 ```
 
 ### `connector_settings`
@@ -2441,6 +2444,7 @@ Migration 是 schema 演進的 source of truth；若要了解某欄位的變更�
 - [`0096_dirty_windows.sql`](../apps/worker/migrations/0096_dirty_windows.sql)
 - [`0097_bank_transaction_results_rule_index.sql`](../apps/worker/migrations/0097_bank_transaction_results_rule_index.sql)
 - [`0098_ai_recurring_merchants.sql`](../apps/worker/migrations/0098_ai_recurring_merchants.sql)
+- [`0099_classification_rule_amount_day.sql`](../apps/worker/migrations/0099_classification_rule_amount_day.sql)
 
 ## 程式碼導覽
 

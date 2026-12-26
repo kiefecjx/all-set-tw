@@ -84,6 +84,8 @@ export const classificationRules = sqliteTable(
     excludedFromCalculation: integer("excluded_from_calculation")
       .notNull()
       .default(sql`0`),
+    amountEquals: integer("amount_equals"),
+    dayOfMonth: integer("day_of_month"),
   },
   (table) => [
     primaryKey({ columns: [table.id] }),

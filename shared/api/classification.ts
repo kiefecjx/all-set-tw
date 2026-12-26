@@ -34,6 +34,10 @@ export interface ClassificationRuleResponse {
   source: string;
   description: string | null;
   excludedFromCalculation: boolean;
+  /** Optional exact-amount condition; null means unrestricted. */
+  amountEquals: number | null;
+  /** Optional day-of-month (1–31) condition; null means unrestricted. */
+  dayOfMonth: number | null;
 }
 
 export interface ClassificationCategoryResponse {

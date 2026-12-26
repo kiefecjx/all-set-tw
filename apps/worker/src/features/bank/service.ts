@@ -373,7 +373,7 @@ async function resolveDirtyDays(
           changed.some(
             (rule) =>
               (!rule.target_type || rule.target_type === "bank_transaction") &&
-              matchesClassificationRule(rule, tx),
+              matchesClassificationRule(rule, { ...tx, effectiveDate: tx.day }),
           )
         ) {
           days.add(tx.day);
@@ -621,6 +621,8 @@ async function presentBankTransactions(
         sourceId: transaction.sourceId,
         amount: transaction.amount,
         accountType: transaction.accountType,
+        effectiveDate:
+          getAutomaticTransferDay(transaction) ?? transaction.effectiveDate,
       })),
       [...pageOverridesResult.value, ...candidateOverridesResult.value],
       rulesResult.value,

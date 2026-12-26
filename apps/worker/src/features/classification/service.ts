@@ -23,6 +23,8 @@ export type ClassifiedTransaction = {
   sourceId: string;
   amount?: number;
   accountType?: string | null;
+  /** Effective (consumption) date, YYYY-MM-DD; day-of-month rule condition. */
+  effectiveDate?: string | null;
 };
 
 /**
@@ -43,9 +45,27 @@ export function isAiClassifiable(
 }
 
 export function matchesClassificationRule(
-  rule: { field: string; operator: string; pattern: string },
+  rule: {
+    field: string;
+    operator: string;
+    pattern: string;
+    amount_equals?: number | null;
+    day_of_month?: number | null;
+  },
   transaction: ClassifiedTransaction,
 ) {
+  // Optional amount / day-of-month conditions narrow a text rule, e.g. the
+  // monthly NT$6,000 family-support transfer on the 15th.
+  if (
+    rule.amount_equals !== null &&
+    rule.amount_equals !== undefined &&
+    transaction.amount !== rule.amount_equals
+  )
+    return false;
+  if (rule.day_of_month !== null && rule.day_of_month !== undefined) {
+    const day = Number(transaction.effectiveDate?.slice(8, 10));
+    if (!Number.isInteger(day) || day !== rule.day_of_month) return false;
+  }
   // Source IDs often embed hashes, where short keywords such as "fee" match
   // by chance; only the source_id field matches them.
   const anyText = [transaction.description, transaction.counterparty]
@@ -251,6 +271,8 @@ export type CreateClassificationRuleInput = {
   priority?: number;
   description?: string;
   excludedFromCalculation?: boolean;
+  amountEquals?: number | null;
+  dayOfMonth?: number | null;
 };
 
 export async function createClassificationRule(
@@ -271,6 +293,8 @@ export async function createClassificationRule(
     priority: input.priority ?? 200,
     description: input.description ?? null,
     excludedFromCalculation: input.excludedFromCalculation ?? false,
+    amountEquals: input.amountEquals ?? null,
+    dayOfMonth: input.dayOfMonth ?? null,
     now: new Date().toISOString(),
   });
   return id;

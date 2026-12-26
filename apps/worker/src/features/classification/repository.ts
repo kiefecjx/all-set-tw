@@ -52,6 +52,8 @@ export async function listEnabledClassificationRules(db: D1Database) {
       pattern: rules.pattern,
       is_system: rules.isSystem,
       excluded_from_calculation: rules.excludedFromCalculation,
+      amount_equals: rules.amountEquals,
+      day_of_month: rules.dayOfMonth,
     })
     .from(rules)
     .innerJoin(categories, eq(categories.id, rules.categoryId))
@@ -126,6 +128,8 @@ export async function listClassificationRules(db: D1Database) {
       source: rules.source,
       description: rules.description,
       excludedFromCalculation: rules.excludedFromCalculation,
+      amountEquals: rules.amountEquals,
+      dayOfMonth: rules.dayOfMonth,
     })
     .from(rules)
     .orderBy(desc(rules.priority), desc(rules.updatedAt), rules.id)
@@ -225,6 +229,8 @@ export async function insertClassificationRule(
     priority: number;
     description: string | null;
     excludedFromCalculation: boolean;
+    amountEquals?: number | null;
+    dayOfMonth?: number | null;
     now: string;
   },
 ) {
@@ -243,6 +249,8 @@ export async function insertClassificationRule(
       source: "user",
       description: input.description,
       excludedFromCalculation: input.excludedFromCalculation ? 1 : 0,
+      amountEquals: input.amountEquals ?? null,
+      dayOfMonth: input.dayOfMonth ?? null,
       createdAt: input.now,
       updatedAt: input.now,
     })
@@ -260,6 +268,8 @@ export async function updateClassificationRule(
     enabled?: boolean;
     description?: string | null;
     excludedFromCalculation?: boolean;
+    amountEquals?: number | null;
+    dayOfMonth?: number | null;
   },
   now: string,
 ) {
@@ -278,6 +288,8 @@ export async function updateClassificationRule(
           : input.excludedFromCalculation
             ? 1
             : 0,
+      amountEquals: input.amountEquals,
+      dayOfMonth: input.dayOfMonth,
       updatedAt: now,
     })
     .where(and(eq(rules.id, ruleId), eq(rules.isSystem, 0)))

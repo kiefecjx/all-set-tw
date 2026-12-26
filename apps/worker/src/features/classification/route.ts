@@ -50,6 +50,8 @@ const createRuleSchema = z.object({
   priority: z.number().int().min(0).max(10_000).optional(),
   description: z.string().max(500).optional(),
   excludedFromCalculation: z.boolean().optional(),
+  amountEquals: z.number().int().nullable().optional(),
+  dayOfMonth: z.number().int().min(1).max(31).nullable().optional(),
 });
 const updateRuleSchema = z
   .object({
@@ -60,6 +62,8 @@ const updateRuleSchema = z
     enabled: z.boolean().optional(),
     description: z.string().max(500).nullable().optional(),
     excludedFromCalculation: z.boolean().optional(),
+    amountEquals: z.number().int().nullable().optional(),
+    dayOfMonth: z.number().int().min(1).max(31).nullable().optional(),
   })
   .refine((body) => Object.keys(body).length > 0);
 const reorderRulesSchema = z.object({

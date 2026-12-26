@@ -141,7 +141,9 @@
         "description": "規則用途的可讀說明。",
         "created_at": "規則建立的時間。",
         "updated_at": "規則最後更新的時間。",
-        "excluded_from_calculation": "符合規則的交易是否預設排除於計算，0 表示納入、1 表示排除。"
+        "excluded_from_calculation": "符合規則的交易是否預設排除於計算，0 表示納入、1 表示排除。",
+        "amount_equals": "選填的精確金額條件（帶正負號）；NULL 表示不限制金額。",
+        "day_of_month": "選填的每月日期條件（1–31）；NULL 表示不限制日期。"
       }
     },
     "ai_classification_settings": {
