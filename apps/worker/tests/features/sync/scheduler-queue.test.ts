@@ -11,17 +11,35 @@ const mocks = vi.hoisted(() => ({
   processTdccSyncChunk: vi.fn(),
   runSchedulerTick: vi.fn(),
   recoverStalledSyncRuns: vi.fn(),
+  processRecurringMerchants: vi.fn(),
+  refreshBankResultsAfterQueue: vi.fn(),
 }));
 
-vi.mock("../../../src/features/classification/ai-service", () => ({
-  AI_CLASSIFICATION_CHAIN_DELAY_SECONDS: 1,
-  enqueueAiClassification: mocks.enqueueAiClassification,
-  processAiClassification: mocks.processAiClassification,
-}));
-
+vi.mock("cloudflare:workers", () => ({ DurableObject: class {} }));
 vi.mock("../../../src/features/sync/scheduling/scheduler", () => ({
   runSchedulerTick: mocks.runSchedulerTick,
 }));
+vi.mock(
+  "../../../src/features/classification/ai-service",
+  async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    processAiClassification: mocks.processAiClassification,
+  }),
+);
+vi.mock(
+  "../../../src/features/classification/recurring-merchant-service",
+  async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    processRecurringMerchants: mocks.processRecurringMerchants,
+  }),
+);
+vi.mock(
+  "../../../src/features/sync/scheduling/batch-finalization",
+  async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    refreshBankResultsAfterQueue: mocks.refreshBankResultsAfterQueue,
+  }),
+);
 vi.mock("../../../src/features/sync/scheduling/recovery", () => ({
   recoverStalledSyncRuns: mocks.recoverStalledSyncRuns,
 }));
@@ -41,6 +59,7 @@ import {
   DEMO_MODE_PARKED_CHUNK_DELAY_SECONDS,
   enqueueScheduledSync,
 } from "../../../src/features/sync/scheduling/queue";
+import worker from "../../../src/index";
 
 function queueMessage(body: SyncQueueMessage) {
   return {
@@ -144,35 +163,43 @@ describe("scheduled sync queue", () => {
     expect(mocks.processEinvoiceSyncChunk).not.toHaveBeenCalled();
   });
 
-  it("分段 AI 分類尚有後續訊息時回傳 aiScanContinues: true，結束或續排失敗時回傳 false", async () => {
-    mocks.processAiClassification.mockResolvedValueOnce({ status: "continue" });
-    mocks.enqueueAiClassification.mockResolvedValueOnce(undefined);
-    const firstMsg = queueMessage({ type: "run-ai-classification" });
-    await expect(
-      consumeScheduledSyncQueue(queueBatch(firstMsg), env()),
-    ).resolves.toEqual({ aiScanContinues: true });
-    expect(firstMsg.ack).toHaveBeenCalledOnce();
-    expect(mocks.enqueueAiClassification).toHaveBeenCalledExactlyOnceWith(
-      expect.anything(),
-      1,
-    );
-
-    mocks.processAiClassification.mockResolvedValueOnce({ status: "idle" });
-    const doneMsg = queueMessage({ type: "run-ai-classification" });
-    await expect(
-      consumeScheduledSyncQueue(queueBatch(doneMsg), env()),
-    ).resolves.toEqual({ aiScanContinues: false });
-    expect(doneMsg.ack).toHaveBeenCalledOnce();
-
+  it("AI 掃描排入下一則訊息時不重算，結束或無法續排時才重算", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
-    mocks.processAiClassification.mockResolvedValueOnce({ status: "continue" });
-    mocks.enqueueAiClassification.mockRejectedValueOnce(
-      new Error("queue send failed"),
-    );
-    const failedChainMsg = queueMessage({ type: "run-ai-classification" });
-    await expect(
-      consumeScheduledSyncQueue(queueBatch(failedChainMsg), env()),
-    ).resolves.toEqual({ aiScanContinues: false });
-    expect(failedChainMsg.ack).toHaveBeenCalledOnce();
+    const run = async (status: string, send = vi.fn()) => {
+      mocks.processAiClassification.mockResolvedValueOnce({ status });
+      const message = queueMessage({ type: "run-ai-classification" });
+      await worker.queue(queueBatch(message), env(send));
+      expect(message.ack).toHaveBeenCalledOnce();
+    };
+
+    await run("continue");
+    expect(mocks.refreshBankResultsAfterQueue).not.toHaveBeenCalled();
+    await run("done");
+    expect(mocks.refreshBankResultsAfterQueue).toHaveBeenCalledTimes(1);
+    await run("paused");
+    expect(mocks.refreshBankResultsAfterQueue).toHaveBeenCalledTimes(2);
+    await run("continue", vi.fn().mockRejectedValue(new Error("synthetic")));
+    expect(mocks.refreshBankResultsAfterQueue).toHaveBeenCalledTimes(3);
+  });
+
+  it("商家判斷未完成時接續下一則訊息，失敗時確認訊息並等待 Cron", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const body = { type: "judge-recurring-merchants" } as const;
+    const progress = { skip: 2, watermark: "2026-01-01T00:00:00Z" };
+    const run = async () => {
+      const send = vi.fn().mockResolvedValue(undefined);
+      const message = queueMessage(body);
+      await worker.queue(queueBatch(message), env(send));
+      expect(message.ack).toHaveBeenCalledOnce();
+      return send.mock.calls;
+    };
+    mocks.processRecurringMerchants
+      .mockResolvedValueOnce({ status: "continue", progress })
+      .mockResolvedValueOnce({ status: "done" })
+      .mockRejectedValueOnce(new Error("synthetic"));
+    expect(await run()).toEqual([[{ ...body, progress }, { delaySeconds: 1 }]]);
+    expect(await run()).toEqual([]);
+    expect(await run()).toEqual([]);
+    expect(mocks.processAiClassification).not.toHaveBeenCalled();
   });
 });

@@ -8,21 +8,22 @@
 
 ## 目錄
 
-- Tables：45
+- Tables：46
 - Explicit indexes：59
 - Other objects：33
-- Migrations：95
+- Migrations：96
 
 ## Tables
 
 | Table | 用途 | Columns | Foreign keys | Indexes |
 | --- | --- | ---: | ---: | ---: |
-| [`ai_classification_settings`](#ai_classification_settings) | AI 自動分類的單列設定、掃描進度與每日呼叫用量。 | 18 | 0 | 0 |
+| [`ai_classification_settings`](#ai_classification_settings) | AI 自動分類的單列設定、掃描進度與每日呼叫用量。 | 19 | 0 | 0 |
 | [`ai_classifications`](#ai_classifications) | AI 對單筆銀行交易的分類判斷結果。 | 8 | 1 | 1 |
+| [`ai_recurring_merchants`](#ai_recurring_merchants) | AI 對定期扣款商家的判斷結果，每個商家只判斷一次。 | 5 | 0 | 0 |
 | [`bank_account_payment_accounts`](#bank_account_payment_accounts) | 使用者手動指定的信用卡或貸款扣款帳戶，優先於銀行提供的自動扣繳帳戶。 | 4 | 0 | 0 |
 | [`bank_accounts`](#bank_accounts) | 各銀行與信用卡連接器同步回來的帳戶主檔；同一個實體帳戶可能同時存在多個來源記錄。 | 24 | 1 | 1 |
 | [`bank_balance_snapshots`](#bank_balance_snapshots) | 帳戶在特定時間點的餘額快照，供資產總值與歷史圖表計算。 | 19 | 1 | 2 |
-| [`bank_result_dirty_days`](#bank_result_dirty_days) | 分類類變更受影響的交易日集合，refresh 只重算這些日期的窗口。 | 1 | 0 | 0 |
+| [`bank_result_dirty_days`](#bank_result_dirty_days) | 單筆分類、AI 判斷或計算偏好異動的交易日，只重算其前後範圍，發布後清空。 | 1 | 0 | 0 |
 | [`bank_result_dirty_rules`](#bank_result_dirty_rules) | 變更過的分類規則集合，refresh 以 pattern 與既有結果找回受影響交易日。 | 1 | 0 | 0 |
 | [`bank_result_state`](#bank_result_state) | 銀行交易分類與配對共用的發布狀態。 | 5 | 0 | 0 |
 | [`bank_transaction_matches`](#bank_transaction_matches) | 自動配對的交易或帳單依據，每組關聯只記一個方向。 | 4 | 3 | 2 |
@@ -87,9 +88,10 @@
 | 13 | `backfill_started_at` | 本次回補開始的時間。 | TEXT | YES | — | — | — |
 | 14 | `backfill_completed_at` | 本次回補完成的時間。 | TEXT | YES | — | — | — |
 | 15 | `quota_day` | quota_used 計算的 UTC 日期（YYYY-MM-DD），與 Workers AI 每日免費額度的重置日一致。 | TEXT | YES | — | — | — |
-| 16 | `quota_used` | quota_day 當日已發出的 AI 分類呼叫次數。 | INTEGER | NO | 0 | — | — |
+| 16 | `quota_used` | quota_day 當日已發出的 AI 分類與定期扣款商家判斷次數；免費額度用完時補到每日上限。 | INTEGER | NO | 0 | — | — |
 | 17 | `paused_until` | 因每日呼叫上限或 Workers AI 免費額度用完而暫停到的時間；NULL 表示未暫停。 | TEXT | YES | — | — | — |
 | 18 | `updated_at` | 設定或掃描進度最後更新的時間。 | TEXT | NO | — | — | — |
+| 19 | `merchant_watermark` | 最近一次完成定期扣款商家判斷時的交易浮水印；與目前不同時，Cron 會送出判斷訊息，不受 enabled 影響。 | TEXT | YES | — | — | — |
 
 #### Foreign keys
 
@@ -122,7 +124,7 @@ CREATE TABLE ai_classification_settings (
   quota_used INTEGER NOT NULL DEFAULT 0,
   paused_until TEXT,
   updated_at TEXT NOT NULL
-)
+, merchant_watermark TEXT)
 ```
 
 ### `ai_classifications`
@@ -168,6 +170,41 @@ CREATE TABLE ai_classifications (
   updated_at TEXT NOT NULL
 , excluded_from_calculation INTEGER NOT NULL DEFAULT 0
   CHECK (excluded_from_calculation IN (0, 1)))
+```
+
+### `ai_recurring_merchants`
+
+> 用途：AI 對定期扣款商家的判斷結果，每個商家只判斷一次。
+> 注意：決定商家是否列入定期支出並提供顯示名稱；清除 AI 分類結果時保留。
+
+#### Columns
+
+| 順序 | 欄位 | 意義 | SQLite type | 可為 NULL | 預設值 | PK 順序 | Generated |
+| ---: | --- | --- | --- | :---: | --- | ---: | --- |
+| 1 | `merchant` | 定期支出辨識使用的正規化商家名稱。 | TEXT | NO | — | 1 | — |
+| 2 | `recurring` | 是否為定期支出；1 表示兩次規律扣款即可列入。 | INTEGER | NO | — | — | — |
+| 3 | `name` | AI 提供的簡短顯示名稱；NULL 表示沿用原始交易摘要。 | TEXT | YES | — | — | — |
+| 4 | `model` | 執行判斷的 Workers AI 模型。 | TEXT | NO | — | — | — |
+| 5 | `created_at` | 判斷完成的時間。 | TEXT | NO | — | — | — |
+
+#### Foreign keys
+
+—
+
+#### Indexes
+
+—
+
+#### DDL
+
+```sql
+CREATE TABLE ai_recurring_merchants (
+  merchant TEXT NOT NULL PRIMARY KEY,
+  recurring INTEGER NOT NULL CHECK (recurring IN (0, 1)),
+  name TEXT,
+  model TEXT NOT NULL,
+  created_at TEXT NOT NULL
+)
 ```
 
 ### `bank_account_payment_accounts`
@@ -350,13 +387,13 @@ CREATE TABLE "bank_balance_snapshots" (
 
 ### `bank_result_dirty_days`
 
-> 用途：分類類變更受影響的交易日集合，refresh 只重算這些日期的窗口。
+> 用途：單筆分類、AI 判斷或計算偏好異動的交易日，只重算其前後範圍，發布後清空。
 
 #### Columns
 
 | 順序 | 欄位 | 意義 | SQLite type | 可為 NULL | 預設值 | PK 順序 | Generated |
 | ---: | --- | --- | --- | :---: | --- | ---: | --- |
-| 1 | `day` | 受影響交易日，發布後清除。 | TEXT | NO | — | 1 | — |
+| 1 | `day` | 異動交易的來源日期，格式為 YYYY-MM-DD；與台北交易日的一日誤差由重算範圍涵蓋。 | TEXT | NO | — | 1 | — |
 
 #### Foreign keys
 
@@ -2403,6 +2440,7 @@ Migration 是 schema 演進的 source of truth；若要了解某欄位的變更�
 - [`0095_incremental_refresh.sql`](../apps/worker/migrations/0095_incremental_refresh.sql)
 - [`0096_dirty_windows.sql`](../apps/worker/migrations/0096_dirty_windows.sql)
 - [`0097_bank_transaction_results_rule_index.sql`](../apps/worker/migrations/0097_bank_transaction_results_rule_index.sql)
+- [`0098_ai_recurring_merchants.sql`](../apps/worker/migrations/0098_ai_recurring_merchants.sql)
 
 ## 程式碼導覽
 

@@ -30,6 +30,7 @@ import {
 } from "./features/sync/scheduling/queue";
 import { accessMiddleware } from "./middleware/access";
 import { safelyKickAiClassification } from "./features/classification/ai-service";
+import { safelyKickRecurringMerchants } from "./features/classification/recurring-merchant-service";
 import { connectorContextMiddleware } from "./middleware/connector-context";
 import type { Env, SyncQueueMessage } from "./platform/env";
 import { honoFactory } from "./platform/hono";
@@ -116,6 +117,7 @@ export default {
       ctx.waitUntil(safelyRefreshBankResults(env.DB, { debounce: true }));
       // Demo deployments never start background work.
       ctx.waitUntil(safelyKickAiClassification(env));
+      ctx.waitUntil(safelyKickRecurringMerchants(env));
       ctx.waitUntil(safelySyncLoanBalances(env.DB));
     }
   },
