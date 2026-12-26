@@ -419,8 +419,9 @@ async function loadLoans(
             loan.loanPeriod = numberOrUndefined(detail.loanPeriod);
             loan.contractPeriod = numberOrUndefined(detail.contractPeriod);
             loan.principalPaid = numberOrUndefined(detail.principalPaid);
-            const current = numberOrUndefined(detail.currentPrincipal);
-            if (current !== undefined) loan.balance = Math.abs(current);
+            // detail.currentPrincipal 是本期應還本金、不是剩餘餘額
+            // （2026-12-26 首次實抓 total=1,810,766、覆寫後 sum=19,289 被擋下），
+            // 餘額以清單 loanBalance 為準，不覆寫。
             loan.repayments = (detail.detailListData ?? []).flatMap((group) =>
               (group.detailInfo ?? []).map((row) => ({
                 txnDate: parseFlexibleDate(row.txnDate) ?? row.txnDate,

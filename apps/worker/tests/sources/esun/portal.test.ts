@@ -716,7 +716,8 @@ describe("E.SUN loans (ctw03)", () => {
               loanPeriod: "17",
               contractPeriod: "120",
               principalPaid: "247058",
-              currentPrincipal: "1822942",
+              // 本期應還本金，非剩餘餘額；餘額須保留清單 loanBalance
+              currentPrincipal: "15700",
               detailListData: [
                 {
                   year: "2026",
