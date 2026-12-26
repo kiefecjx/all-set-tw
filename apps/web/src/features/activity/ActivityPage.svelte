@@ -25,6 +25,7 @@
     ChevronRight,
     StickyNote,
     X,
+    Download,
   } from "@lucide/svelte";
   import Button from "@/shared/ui/Button.svelte";
   import Checkbox from "@/shared/ui/Checkbox.svelte";
@@ -109,6 +110,7 @@
     missingLinkedTransactionIds,
   } from "@/data/activity/matching";
   import { getActivityDataStatus } from "./model/load-status";
+  import { downloadActivityCsv } from "./model/csv";
   import { createCategorySheet } from "./model/category-sheet.svelte";
   import {
     flowAmountSign,
@@ -1500,7 +1502,25 @@
       aria-label="活動列表"
       bind:this={activityListEl}
     >
-      <header class="grid min-w-0 gap-3 pb-3 empty:pb-0 md:pb-4">
+      <header class="grid min-w-0 gap-3 pb-3 md:pb-4">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-caption text-subtle"
+            >{searching ? "" : `${filtered.length} 筆`}</span
+          >
+          <Button
+            variant="outline"
+            class="h-9 shrink-0"
+            disabled={filtered.length === 0}
+            aria-label="匯出目前篩選結果為 CSV"
+            onclick={() =>
+              downloadActivityCsv(
+                filtered,
+                searching
+                  ? "activity-search.csv"
+                  : `activity-${selectedMonth}.csv`,
+              )}><Download aria-hidden="true" class="size-4" />匯出 CSV</Button
+          >
+        </div>
         {#if searching}
           <h2 class="text-base font-semibold">已載入 {filtered.length} 筆</h2>
         {:else if excludedOnly}

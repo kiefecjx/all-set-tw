@@ -282,11 +282,38 @@ export async function refreshBankResults(
     state.start,
     CARD_PAYMENT_POST_LAG_DAYS + CARD_PAYMENT_EARLY_RECEIPT_DAYS,
   );
-  const [rows, accounts] = await Promise.all([
+  const [incrementalRows, accounts] = await Promise.all([
     listVisibleTransactions(db, start),
     listBankAccounts(db),
   ]);
+  // 混合 dirty：增量窗口（dirty_from）尚未發布期間，使用者改了窗口外舊
+  // 交易的分類／偏好或改了分類規則，dirtyDays／dirtyRuleIds 與 dirty_from
+  // 並存。窗口內的 dirty 已被增量重算涵蓋；窗口外的受影響日期必須一併
+  // 載入重算，否則 publish 會清掉 dirty 表而漏算舊交易。
+  let earlyRows: typeof incrementalRows = [];
+  if (
+    start &&
+    (state.dirtyDays.some((day) => day < start) ||
+      state.dirtyRuleIds.length > 0)
+  ) {
+    const dirtyDays = await resolveDirtyDays(
+      db,
+      state.dirtyDays,
+      state.dirtyRuleIds,
+    );
+    const earlyDays = [...dirtyDays].filter((day) => day < start);
+    if (earlyDays.length > 0)
+      earlyRows = await loadDirtyWindowRows(db, earlyDays);
+  }
+  const rows = [
+    ...new Map(
+      [...earlyRows, ...incrementalRows].map((row) => [row.id, row]),
+    ).values(),
+  ];
   const matches: BankMatch[] = [];
+  // 有窗口外 dirty 交易時，配對候選（對手／退款原始消費）的結果也一併發布。
+  const candidateResults: (BankResult & { id: string })[] | undefined =
+    earlyRows.length > 0 ? [] : undefined;
   const computed = await presentBankTransactions(
     db,
     rows,
@@ -295,19 +322,26 @@ export async function refreshBankResults(
     matches,
     !start,
     start,
+    candidateResults,
   );
   const results = computed.map((row) => {
     if (!row.classification)
       throw new Error("Missing transaction classification");
     return { ...row, classification: row.classification };
   });
-  const ids = new Set(rows.map((row) => row.id));
+  const ids = new Set([
+    ...rows.map((row) => row.id),
+    ...(candidateResults ?? []).map((row) => row.id),
+  ]);
   await publishBankResults(
     db,
     revision,
     start,
-    results,
+    [...results, ...(candidateResults ?? [])],
     matches.filter((m) => ids.has(m.id)),
+    undefined,
+    // 配對刪除範圍除增量窗口外，再含本次重算的窗口外 dirty 交易與候選。
+    earlyRows.length > 0 ? [...ids] : undefined,
   );
 }
 
@@ -315,9 +349,9 @@ export async function refreshBankResults(
 // 等配對候選由 presentBankTransactions 補齊並一併發布其結果。
 // 退款對手（90 天）另以配對表與潛在退款查詢補入 rows。
 
-async function refreshDirtyWindows(
+/** dirty 日期加上規則變更受影響的交易日（舊分類結果日＋新 pattern 命中日）。 */
+async function resolveDirtyDays(
   db: D1Database,
-  revision: number,
   dirtyDays: string[],
   dirtyRuleIds: string[],
 ) {
@@ -347,10 +381,12 @@ async function refreshDirtyWindows(
       }
     }
   }
-  const [windowRows, accounts] = await Promise.all([
-    listVisibleTransactionsOnDays(db, [...days]),
-    listBankAccounts(db),
-  ]);
+  return days;
+}
+
+/** 載入 dirty 日當天交易，並補入既有配對對手與潛在退款對手。 */
+async function loadDirtyWindowRows(db: D1Database, days: string[]) {
+  const windowRows = await listVisibleTransactionsOnDays(db, days);
   // 補入窗口外的既有配對對手與潛在退款對手，其結果可能被分類變更影響。
   const windowIds = new Set(windowRows.map((row) => row.id));
   const purchases = windowRows
@@ -369,7 +405,20 @@ async function refreshDirtyWindows(
   );
   const extraRows =
     extraIds.length > 0 ? await listBankTransactionsByIds(db, extraIds) : [];
-  const rows = [...windowRows, ...extraRows];
+  return [...windowRows, ...extraRows];
+}
+
+async function refreshDirtyWindows(
+  db: D1Database,
+  revision: number,
+  dirtyDays: string[],
+  dirtyRuleIds: string[],
+) {
+  const days = await resolveDirtyDays(db, dirtyDays, dirtyRuleIds);
+  const [rows, accounts] = await Promise.all([
+    loadDirtyWindowRows(db, [...days]),
+    listBankAccounts(db),
+  ]);
   const matches: BankMatch[] = [];
   const candidateResults: (BankResult & { id: string })[] = [];
   // boundaryDay 傳空字串：配對候選由 presentBankTransactions 依 rows 日期
@@ -498,8 +547,11 @@ async function presentBankTransactions(
   const transactions = rows.map(({ storedResult: _result, ...row }) => row);
   const rules = loadClassificationRules(db);
   // Page overrides load beside the transfer candidates; only candidates from
-  // outside the page need a further round trip.
-  const pageOverrides = loadClassificationOverrides(db, transactions);
+  // outside the page need a further round trip. 全量重算（complete）時整表
+  // 讀覆寫與 AI 分類，省去上萬筆 ID 的 json_each 逐筆反查。
+  const pageOverrides = complete
+    ? settle(listClassificationOverrides(db, null))
+    : loadClassificationOverrides(db, transactions);
   const [matching, refundPurchaseCandidates] = await Promise.all([
     loadMatchingContext(
       db,
@@ -530,13 +582,17 @@ async function presentBankTransactions(
   ] = await Promise.all([
     rules,
     pageOverrides,
-    loadClassificationOverrides(
-      db,
-      transactionsForClassification.filter(
-        (transaction) => !pageIds.has(transaction.id),
-      ),
+    complete
+      ? settle(Promise.resolve([]))
+      : loadClassificationOverrides(
+          db,
+          transactionsForClassification.filter(
+            (transaction) => !pageIds.has(transaction.id),
+          ),
+        ),
+    settle(
+      listAiClassifications(db, complete ? null : [...transactionsById.keys()]),
     ),
-    settle(listAiClassifications(db, [...transactionsById.keys()])),
     loadLatestPostedDaysForPendingCards(
       db,
       transactionsForClassification,

@@ -677,4 +677,155 @@ describe("增量重算（隔離 D1）", () => {
       timeoutSpy.mockRestore();
     }
   });
+
+  it("混合 dirty：增量窗口未發布時改舊交易分類與規則不漏算", async () => {
+    // 同步先寫入新交易，dirty_from 拉到 2026-10-10 但尚未發布重算。
+    await insertTx(
+      "mixed-new",
+      "sinopac",
+      "sav-a",
+      "2026-10-10",
+      -3_000,
+      "範例書店",
+    ).run();
+    // 發布前使用者改窗口外舊交易（2026-01-06）分類，並新增命中
+    // 2026-09-10 舊消費的規則：dirtyDays／dirtyRuleIds 與 dirty_from 並存。
+    await db.batch([
+      db.prepare(
+        "UPDATE classification_overrides SET category_id = 'transport' WHERE id = 'ov-old-buy'",
+      ),
+      db
+        .prepare(
+          `INSERT INTO classification_rules
+             (id, category_id, target_type, field, operator, pattern, priority,
+              enabled, is_system, excluded_from_calculation, created_at, updated_at)
+           VALUES ('rule-shopping', 'shopping', 'bank_transaction', 'description',
+                   'contains', '範例網購', 200, 1, 0, 0, ?, ?)`,
+        )
+        .bind(now, now),
+    ]);
+    const pending = await db
+      .prepare(
+        "SELECT dirty_from, revision, published FROM bank_result_state WHERE id = 1",
+      )
+      .first<{ dirty_from: string; revision: number; published: number }>();
+    expect(pending?.dirty_from).toBe("2026-10-10");
+    expect(pending!.published).toBeLessThan(pending!.revision);
+    expect(
+      (await db.prepare("SELECT day FROM bank_result_dirty_days").all())
+        .results,
+    ).toContainEqual({ day: "2026-01-06" });
+    expect(
+      (await db.prepare("SELECT rule_id FROM bank_result_dirty_rules").all())
+        .results,
+    ).toContainEqual({ rule_id: "rule-shopping" });
+
+    await refreshBankResults(db);
+
+    const results = (
+      await db
+        .prepare(
+          "SELECT * FROM bank_transaction_results ORDER BY transaction_id",
+        )
+        .all()
+    ).results;
+    const matches = (
+      await db
+        .prepare(
+          "SELECT * FROM bank_transaction_matches ORDER BY transaction_id, match_type",
+        )
+        .all()
+    ).results;
+    // 窗口外舊交易與規則命中交易都已重算，窗口內新交易也有結果。
+    expect(results).toContainEqual(
+      expect.objectContaining({
+        transaction_id: "old-buy",
+        category_id: "transport",
+        classification_source: "override",
+      }),
+    );
+    expect(results).toContainEqual(
+      expect.objectContaining({
+        transaction_id: "refund-buy",
+        category_id: "shopping",
+        classification_source: "user_rule",
+      }),
+    );
+    expect(results).toContainEqual(
+      expect.objectContaining({ transaction_id: "mixed-new" }),
+    );
+    // dirty 表清空且已發布，不會留下未處理的 dirty。
+    expect(
+      (await db.prepare("SELECT day FROM bank_result_dirty_days").all())
+        .results,
+    ).toEqual([]);
+    expect(
+      (await db.prepare("SELECT rule_id FROM bank_result_dirty_rules").all())
+        .results,
+    ).toEqual([]);
+    const settled = await db
+      .prepare("SELECT revision, published FROM bank_result_state WHERE id = 1")
+      .first<{ revision: number; published: number }>();
+    expect(settled?.published).toBe(settled?.revision);
+
+    // 與強制全量重算比對結果與配對完全一致。
+    await db
+      .prepare(
+        "UPDATE bank_result_state SET revision = revision + 1, dirty_from = '' WHERE id = 1",
+      )
+      .run();
+    await refreshBankResults(db);
+    expect(
+      (
+        await db
+          .prepare(
+            "SELECT * FROM bank_transaction_results ORDER BY transaction_id",
+          )
+          .all()
+      ).results,
+    ).toEqual(results);
+    expect(
+      (
+        await db
+          .prepare(
+            "SELECT * FROM bank_transaction_matches ORDER BY transaction_id, match_type",
+          )
+          .all()
+      ).results,
+    ).toEqual(matches);
+  });
+
+  it("全量重算整表讀覆寫與 AI 分類，不逐筆 json_each 反查", async () => {
+    await db
+      .prepare(
+        "UPDATE bank_result_state SET revision = revision + 1, dirty_from = '' WHERE id = 1",
+      )
+      .run();
+    const preparedSql: string[] = [];
+    const countingDb = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === "prepare") {
+          return (sql: string) => {
+            preparedSql.push(sql);
+            return target.prepare(sql);
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }) as D1Database;
+
+    await refreshBankResults(countingDb);
+
+    const overrideSql = preparedSql.filter((sql) =>
+      sql.includes("classification_overrides"),
+    );
+    const aiSql = preparedSql.filter((sql) =>
+      sql.includes("ai_classifications"),
+    );
+    expect(overrideSql.length).toBeGreaterThan(0);
+    expect(aiSql.length).toBeGreaterThan(0);
+    for (const sql of [...overrideSql, ...aiSql])
+      expect(sql).not.toContain("json_each");
+  });
 });

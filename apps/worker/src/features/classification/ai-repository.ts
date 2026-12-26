@@ -68,10 +68,11 @@ export async function addAiClassificationQuotaUse(
 
 export async function listAiClassifications(
   db: D1Database,
-  transactionIds: string[],
+  // null 表示整表讀取（全量重算時省去逐筆 json_each 反查）。
+  transactionIds: string[] | null,
 ) {
-  if (transactionIds.length === 0) return [];
-  return createDrizzle(db)
+  if (transactionIds?.length === 0) return [];
+  const query = createDrizzle(db)
     .select({
       transactionId: aiClassifications.transactionId,
       categoryId: aiClassifications.categoryId,
@@ -80,11 +81,14 @@ export async function listAiClassifications(
       inputHash: aiClassifications.inputHash,
     })
     .from(aiClassifications)
-    .leftJoin(categories, eq(categories.id, aiClassifications.categoryId))
-    .where(
-      sql`${aiClassifications.transactionId} IN (SELECT value FROM json_each(${JSON.stringify(transactionIds)}))`,
-    )
-    .all();
+    .leftJoin(categories, eq(categories.id, aiClassifications.categoryId));
+  return (
+    transactionIds === null
+      ? query
+      : query.where(
+          sql`${aiClassifications.transactionId} IN (SELECT value FROM json_each(${JSON.stringify(transactionIds)}))`,
+        )
+  ).all();
 }
 
 /**

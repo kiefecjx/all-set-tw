@@ -104,6 +104,8 @@ export async function publishBankResults(
   matches: BankMatch[],
   // Dirty 窗口重算只發布窗口內交易：配對刪除也只限窗口，避免刪掉窗口外既有配對。
   scopeIds?: string[],
+  // 混合 dirty（增量窗口＋窗口外 dirty 日期）：配對刪除範圍為窗口 ∪ 這些 ID。
+  extraScopeIds?: string[],
 ) {
   const current =
     "EXISTS (SELECT 1 FROM bank_result_state WHERE id=1 AND revision=?1 AND published<>revision)";
@@ -170,11 +172,12 @@ export async function publishBankResults(
       : db
           .prepare(
             `DELETE FROM bank_transaction_matches WHERE ${current}
-      AND (?3='' OR transaction_id IN (SELECT txn.id FROM bank_transactions txn WHERE (${bankTransactionDaySql}) >= ?3))
+      AND (?3='' OR transaction_id IN (SELECT txn.id FROM bank_transactions txn WHERE (${bankTransactionDaySql}) >= ?3)
+        OR transaction_id IN (SELECT value FROM json_each(?4)))
       AND (transaction_id, match_type) NOT IN
       (SELECT value->>'id',value->>'type' FROM json_each(?2))`,
           )
-          .bind(revision, links, start),
+          .bind(revision, links, start, JSON.stringify(extraScopeIds ?? [])),
     db
       .prepare(
         `INSERT INTO bank_transaction_matches (transaction_id,match_type,peer_transaction_id,bill_id)

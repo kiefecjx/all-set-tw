@@ -15,7 +15,8 @@ export type ClassificationRuleMatchRow = Awaited<
 
 export async function listClassificationOverrides(
   db: D1Database,
-  transactionIds: string[],
+  // null 表示整表讀取（全量重算時省去逐筆 json_each 反查）。
+  transactionIds: string[] | null,
 ) {
   return (
     createDrizzle(db)
@@ -28,10 +29,12 @@ export async function listClassificationOverrides(
       .innerJoin(categories, eq(categories.id, overrides.categoryId))
       // Keep one bound JSON array, including for large transaction lists.
       .where(
-        and(
-          eq(overrides.targetType, "bank_transaction"),
-          sql`${overrides.targetId} IN (SELECT value FROM json_each(${JSON.stringify(transactionIds)}))`,
-        ),
+        transactionIds === null
+          ? eq(overrides.targetType, "bank_transaction")
+          : and(
+              eq(overrides.targetType, "bank_transaction"),
+              sql`${overrides.targetId} IN (SELECT value FROM json_each(${JSON.stringify(transactionIds)}))`,
+            ),
       )
       .all()
   );
